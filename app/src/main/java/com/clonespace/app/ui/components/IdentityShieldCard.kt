@@ -72,7 +72,7 @@ fun IdentityShieldCard(
     onToggleStrictAppOps: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showComparator by rememberSaveable { mutableStateOf(true) }
+    var showComparator by rememberSaveable { mutableStateOf(false) }
 
     val accentColor = if (shieldState.isShieldEnabled) {
         SuccessGreen
@@ -367,7 +367,7 @@ fun IdentityShieldCard(
                         containerColor = accentColor
                     ),
                     modifier = Modifier
-                        .weight(1.25f)
+                        .weight(1f)
                         .testTag("rotate_all_identities_button")
                 ) {
                     Icon(
@@ -380,48 +380,27 @@ fun IdentityShieldCard(
                 }
 
                 OutlinedButton(
-                    onClick = {
-                        showComparator = true
-                        onVerifyCrossProfile()
-                    },
+                    onClick = { showComparator = !showComparator },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .weight(1.1f)
-                        .testTag("verify_cross_profile_button")
+                        .weight(1f)
+                        .testTag("toggle_identity_details_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CompareArrows,
+                        imageVector = if (showComparator) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Audit U0 vs U10", fontSize = 11.sp)
+                    Text(
+                        text = if (showComparator) {
+                            "Masquer détails"
+                        } else {
+                            "Profils & Check-list"
+                        },
+                        fontSize = 11.sp
+                    )
                 }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            OutlinedButton(
-                onClick = { showComparator = !showComparator },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("toggle_identity_details_button")
-            ) {
-                Icon(
-                    imageVector = if (showComparator) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (showComparator) {
-                        "Masquer l'audit des 8 couches d'isolation"
-                    } else {
-                        "Afficher l'audit des 8 couches d'isolation & Check-list"
-                    },
-                    fontSize = 11.sp
-                )
             }
 
             AnimatedVisibility(visible = showComparator) {
@@ -431,91 +410,6 @@ fun IdentityShieldCard(
                         .padding(top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (shieldState.comparisonItems.isNotEmpty()) {
-                        Text(
-                            text = "Audit en direct : Espace Personnel (U0) vs Profil UID ${shieldState.comparedProfileId ?: 10}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        shieldState.comparisonItems.forEach { item ->
-                            val statusColor = when (item.status) {
-                                IsolationStatus.DIFFERENT_ISOLATED -> SuccessGreen
-                                IsolationStatus.MASKED_BLOCKED -> Color(0xFF06B6D4)
-                                IsolationStatus.SHARED_HARDWARE -> WarningAmber
-                            }
-                            val statusLabel = when (item.status) {
-                                IsolationStatus.DIFFERENT_ISOLATED -> "DIFFÉRENT (ISOLÉ)"
-                                IsolationStatus.MASKED_BLOCKED -> "VERROUILLÉ (APPOPS)"
-                                IsolationStatus.SHARED_HARDWARE -> "SIGNATURE APK / MATÉRIEL"
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        statusColor.copy(alpha = 0.35f),
-                                        RoundedCornerShape(10.dp)
-                                    )
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = item.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = statusColor.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = statusLabel,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = statusColor,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-
-                                    Text(
-                                        text = "• Espace Personnel (U0) : ${item.user0Value}",
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "• Profil Secondaire (U${shieldState.comparedProfileId ?: 10}) : ${item.secondaryUserValue}",
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = statusColor
-                                    )
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-
-                                    Text(
-                                        text = item.explanation,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     if (shieldState.shieldedProfiles.isNotEmpty()) {
                         Text(
                             text = "Profils secondaires blindés :",

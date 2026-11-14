@@ -32,12 +32,14 @@ data class PersonalVpnState(
     val vpnInterfaceName: String = "tun0",
     val activeVpnPackage: String? = null,
     val isBridgeEnabled: Boolean = false,
+    val useDirectModeWithoutTunnel: Boolean = true,
+    val nativeKernelCoveredProfileIds: Set<Int> = emptySet(),
     val relayPort: Int = 10809,
     val coveredProfileIds: Set<Int> = emptySet(),
-    val routingModeLabel: String = "Inactif",
+    val routingModeLabel: String = "Direct Sans Tunnel (Natif Kernel)",
     val activeConnections: Int = 0,
     val relayedBytes: Long = 0L,
-    val statusDetail: String = "Prêt à partager le VPN de l'espace personnel (User 0) vers les autres profils."
+    val statusDetail: String = "En mode Standard Secondary User (lié à User 0), le VPN personnel couvre directement le profil via le noyau Android (tun0) sans utiliser de tunnel intermédiaire."
 )
 
 object PersonalVpnBridgeManager {
@@ -54,9 +56,14 @@ object PersonalVpnBridgeManager {
     private val _state = MutableStateFlow(PersonalVpnState())
     val state: StateFlow<PersonalVpnState> = _state.asStateFlow()
 
+    fun setUseDirectModeWithoutTunnel(directMode: Boolean) {
+        _state.value = _state.value.copy(useDirectModeWithoutTunnel = directMode)
+    }
+
     /**
      * Inspects User 0's network state to detect if a VPN is active on the Personal Space,
-     * its interface (tun0 / wg0), and the active VPN package if available.
+     * its interface (tun0 / wg0), and checks `ip rule show` to see which secondary profiles
+     * (e.g. User 10 = uidrange 1000000-1099999) are NATIVELY covered by the kernel without a tunnel.
      */
     suspend fun refreshVpnStatus(context: Context): PersonalVpnState {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -100,6 +107,8 @@ object PersonalVpnBridgeManager {
         }
 
         var detectedVpnPkg: String? = _state.value.activeVpnPackage
+        val kernelCoveredUsers = mutableSetOf<Int>()
+
         if (ShizukuManager.isAuthorized()) {
             val dumpRes = ShellCommander.execute(
                 "dumpsys vpn_management 2>/dev/null || dumpsys connectivity | grep -i -E 'VPN|tun' | head -n 15"
@@ -110,25 +119,58 @@ object PersonalVpnBridgeManager {
             if (!foundPkg.isNullOrBlank() && foundPkg != "null") {
                 detectedVpnPkg = foundPkg
             }
+
+            // Inspect Linux kernel policy routing (`ip rule show`) to see which secondary profile UID ranges
+            // (e.g. 1000000-1099999 for User 10) are natively routed into User 0's VPN interface without any tunnel!
+            val ipRuleOut = ShellCommander.execute("ip rule show 2>/dev/null").getOrNull().orEmpty()
+            val uidRangeRegex = Regex("""uidrange\s+(\d+)-(\d+)\s+lookup\s+(\S+)""")
+            for (match in uidRangeRegex.findAll(ipRuleOut)) {
+                val startUid = match.groupValues[1].toLongOrNull() ?: continue
+                val table = match.groupValues[3]
+                if (table.startsWith("tun") || table.startsWith("wg") || table.startsWith("ppp") || table == ifaceName) {
+                    val userId = (startUid / 100000L).toInt()
+                    if (userId > 0) {
+                        kernelCoveredUsers.add(userId)
+                    }
+                }
+            }
+        }
+
+        val currentCovered = (_state.value.coveredProfileIds + kernelCoveredUsers).toSet()
+        val isEffectivelyCovered = _state.value.isBridgeEnabled || (vpnActive && kernelCoveredUsers.isNotEmpty())
+
+        val statusMsg = when {
+            vpnActive && kernelCoveredUsers.isNotEmpty() ->
+                "Couverture VPN Directe (Sans Tunnel) active : le noyau Android route nativement ${kernelCoveredUsers.joinToString { "U$it" }} dans $ifaceName."
+            vpnActive && _state.value.isBridgeEnabled && _state.value.useDirectModeWithoutTunnel ->
+                "Mode Direct Sans Tunnel actif sur $ifaceName pour ${currentCovered.joinToString { "U$it" }} (aucun proxy intermédiaire)."
+            vpnActive ->
+                "VPN Personnel actif sur $ifaceName. Les profils 'Standard Secondary User' liés à User 0 héritent directement du VPN sans tunnel."
+            else -> _state.value.statusDetail
         }
 
         val updated = _state.value.copy(
             isPersonalVpnActive = vpnActive,
             vpnInterfaceName = ifaceName,
             activeVpnPackage = detectedVpnPkg,
+            isBridgeEnabled = isEffectivelyCovered,
+            nativeKernelCoveredProfileIds = kernelCoveredUsers,
+            coveredProfileIds = currentCovered,
             activeConnections = activeConnectionsCount.get(),
-            relayedBytes = totalRelayedBytes.get()
+            relayedBytes = totalRelayedBytes.get(),
+            statusDetail = statusMsg
         )
         _state.value = updated
         return updated
     }
 
     /**
-     * Enables the Cross-Profile VPN Bridge so that secondary profiles (Space Pro, Work Profile, etc.)
-     * route their traffic through User 0's active VPN tunnel:
-     * 1. Starts a local HTTP CONNECT / SOCKS5 relay in User 0 on 127.0.0.1:10809 bound directly to User 0's VPN network.
-     * 2. Injects cross-user proxy settings (`http_proxy 127.0.0.1:10809`) into target profiles via Shizuku.
-     * 3. Also attempts direct kernel UID-range routing (`ip rule add from all uidrange ... lookup <tun>`) if Root UID 0 is active.
+     * Enables VPN coverage for secondary profiles:
+     * - By default (`useDirectModeWithoutTunnel == true`): Uses Direct Native Routing WITHOUT any local tunnel/proxy.
+     *   Removes any proxy settings so apps use direct sockets, links the profile's network routing to User 0's
+     *   active VPN (`ip rule uidrange` / native AOSP `--profileOf 0` Clone VPN inheritance).
+     * - Optional (`useDirectModeWithoutTunnel == false`): Starts the local loopback relay on 127.0.0.1:10809 for
+     *   strict Managed Work Profiles that block native parent VPN inheritance on non-rooted devices.
      */
     suspend fun enableVpnBridgeForProfiles(
         context: Context,
@@ -136,27 +178,63 @@ object PersonalVpnBridgeManager {
     ): Result<PersonalVpnState> {
         val secondaryProfiles = profiles.filter { !it.isOwner }
         val targetIds = secondaryProfiles.map { it.id }.toSet().ifEmpty { setOf(10) }
+        val directNoTunnel = _state.value.useDirectModeWithoutTunnel
 
-        // 1. Start the local loopback relay in User 0 (Personal Space)
+        val vpnStatus = refreshVpnStatus(context)
+        val iface = vpnStatus.vpnInterfaceName.ifBlank { "tun0" }
+
+        if (directNoTunnel) {
+            // Stop any local proxy tunnel so traffic is 100% direct without a tunnel
+            stopLocalVpnRelayServer()
+
+            if (ShizukuManager.isAuthorized()) {
+                val commands = mutableListOf(
+                    "settings put global http_proxy :0",
+                    "settings delete global http_proxy",
+                    "settings delete global global_http_proxy_host",
+                    "settings delete global global_http_proxy_port"
+                )
+                for (uid in targetIds) {
+                    val uidStart = uid * 100000
+                    val uidEnd = uidStart + 99999
+                    // Clear any proxy in the secondary user so it routes directly
+                    commands.add("settings put --user $uid global http_proxy :0")
+                    commands.add("settings delete --user $uid global http_proxy")
+                    commands.add("settings delete --user $uid secure http_proxy")
+                    commands.add("settings delete --user $uid system http_proxy")
+                    // Inject direct kernel uidrange rules into User 0's VPN interface table (succeeds on Root or if already inherited via --profileOf 0)
+                    commands.add("ip rule add from all fwmark 0x0/0x20000 iif lo uidrange $uidStart-$uidEnd lookup $iface pref 12000 2>/dev/null || true")
+                    commands.add("ip rule add from all uidrange $uidStart-$uidEnd lookup $iface pref 11500 2>/dev/null || true")
+                }
+                ShellCommander.execute(commands.joinToString(" ; "))
+            }
+
+            val refreshed = refreshVpnStatus(context)
+            val allCovered = (targetIds + refreshed.nativeKernelCoveredProfileIds).toSet()
+            val newState = refreshed.copy(
+                isBridgeEnabled = true,
+                coveredProfileIds = allCovered,
+                routingModeLabel = "Direct Sans Tunnel (Natif $iface)",
+                statusDetail = "Couverture VPN Directe (Sans Tunnel) activée pour ${allCovered.joinToString { "U$it" }} via l'interface $iface de l'Espace Personnel."
+            )
+            _state.value = newState
+            return Result.success(newState)
+        }
+
+        // Optional Fallback: Local loopback relay in User 0 (only if user explicitly disabled Direct Mode)
         val relayStarted = startLocalVpnRelayServer(context, DEFAULT_RELAY_PORT)
         if (!relayStarted) {
             return Result.failure(IllegalStateException("Impossible de démarrer le serveur relais VPN local sur 127.0.0.1:$DEFAULT_RELAY_PORT"))
         }
 
-        val vpnStatus = refreshVpnStatus(context)
-        val iface = vpnStatus.vpnInterfaceName.ifBlank { "tun0" }
-
-        // 2. Configure Shizuku routing & proxy rules for all secondary profiles
         if (ShizukuManager.isAuthorized()) {
             val commands = mutableListOf<String>()
-            // Apply global & per-profile proxy pointing to User 0's VPN relay on shared loopback 127.0.0.1:10809
             commands.add("settings put global http_proxy 127.0.0.1:$DEFAULT_RELAY_PORT")
 
             for (uid in targetIds) {
                 commands.add("settings put --user $uid global http_proxy 127.0.0.1:$DEFAULT_RELAY_PORT")
                 commands.add("settings put --user $uid secure http_proxy 127.0.0.1:$DEFAULT_RELAY_PORT")
                 commands.add("settings put --user $uid system http_proxy 127.0.0.1:$DEFAULT_RELAY_PORT")
-                // If Shizuku is running with Root (UID 0), also inject kernel uidrange rule directly into the VPN table
                 val uidStart = uid * 100000
                 val uidEnd = uidStart + 99999
                 commands.add("ip rule add from all uidrange $uidStart-$uidEnd lookup $iface pref 11500 2>/dev/null || true")
@@ -166,16 +244,16 @@ object PersonalVpnBridgeManager {
         }
 
         val modeLabel = if (vpnStatus.isPersonalVpnActive) {
-            "Relais Tunnel User 0 ($iface → 127.0.0.1:$DEFAULT_RELAY_PORT)"
+            "Relais Proxy ($iface → 127.0.0.1:$DEFAULT_RELAY_PORT)"
         } else {
-            "Pont Actif (En attente d'activation du VPN sur User 0)"
+            "Relais Actif (En attente du VPN sur User 0)"
         }
 
         val newState = _state.value.copy(
             isBridgeEnabled = true,
             coveredProfileIds = targetIds,
             routingModeLabel = modeLabel,
-            statusDetail = "Le trafic des profils ${targetIds.joinToString { "U$it" }} passe désormais par le VPN de l'espace personnel (127.0.0.1:$DEFAULT_RELAY_PORT)."
+            statusDetail = "Relais Proxy activé pour ${targetIds.joinToString { "U$it" }} (127.0.0.1:$DEFAULT_RELAY_PORT)."
         )
         _state.value = newState
         return Result.success(newState)

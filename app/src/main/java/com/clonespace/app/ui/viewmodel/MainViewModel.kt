@@ -301,9 +301,28 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             val state = PersonalVpnBridgeManager.refreshVpnStatus(context)
             _snackbarMessage.value = if (state.isPersonalVpnActive) {
-                "VPN Espace Personnel détecté sur ${state.vpnInterfaceName}"
+                if (state.useDirectModeWithoutTunnel) {
+                    "VPN Personnel détecté (${state.vpnInterfaceName}) • Mode Direct Sans Tunnel"
+                } else {
+                    "VPN Espace Personnel détecté sur ${state.vpnInterfaceName}"
+                }
             } else {
-                "Aucun VPN actif détecté sur User 0 (Relais prêt sur 127.0.0.1:${state.relayPort})"
+                "Aucun VPN actif détecté sur User 0"
+            }
+        }
+    }
+
+    fun setVpnDirectMode(context: Context, directMode: Boolean) {
+        viewModelScope.launch {
+            PersonalVpnBridgeManager.setUseDirectModeWithoutTunnel(directMode)
+            if (vpnState.value.isBridgeEnabled) {
+                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
+            }
+            val state = PersonalVpnBridgeManager.refreshVpnStatus(context)
+            _snackbarMessage.value = if (directMode) {
+                "Mode Direct Sans Tunnel activé (${state.vpnInterfaceName} natif, proxy 127.0.0.1 arrêté)"
+            } else {
+                "Mode Tunnel Proxy activé (127.0.0.1:${state.relayPort})"
             }
         }
     }
@@ -313,8 +332,7 @@ class MainViewModel : ViewModel() {
             if (enable) {
                 PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
                     .onSuccess { state ->
-                        _snackbarMessage.value =
-                            "Pont VPN activé : les autres profils passent par le VPN de l'espace personnel (127.0.0.1:${state.relayPort})"
+                        _snackbarMessage.value = state.statusDetail
                     }
                     .onFailure { err ->
                         _snackbarMessage.value = "Erreur Pont VPN : ${err.message}"
@@ -322,12 +340,27 @@ class MainViewModel : ViewModel() {
             } else {
                 PersonalVpnBridgeManager.disableVpnBridge(context, profiles.value)
                     .onSuccess {
-                        _snackbarMessage.value = "Pont VPN inter-profils désactivé."
+                        _snackbarMessage.value = "Couverture VPN inter-profils désactivée."
                     }
                     .onFailure { err ->
                         _snackbarMessage.value = "Erreur désactivation VPN : ${err.message}"
                     }
             }
+        }
+    }
+
+    fun purgeGhostLauncherIcons(context: Context) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            try {
+                val activeIds = profiles.value.map { it.id }.toSet()
+                val count = ProfileRepositoryImpl.purgeGhostLauncherIcons(context, activeIds)
+                _snackbarMessage.value =
+                    "Nettoyage terminé : icônes fantômes purgées et écran d'accueil rafraîchi ($count élément(s) nettoyé(s))."
+            } catch (err: Throwable) {
+                _snackbarMessage.value = "Erreur nettoyage icônes : ${err.message}"
+            }
+            _isLoading.value = false
         }
     }
 
@@ -356,10 +389,15 @@ class MainViewModel : ViewModel() {
             _isLoading.value = true
             createProfileUseCase(name, isManaged)
                 .onSuccess {
+                    PersonalVpnBridgeManager.refreshVpnStatus(context)
                     if (vpnState.value.isBridgeEnabled) {
                         PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
                     }
-                    _snackbarMessage.value = "Workspace '${it.name}' created and started (UID ${it.id})"
+                    _snackbarMessage.value = if (!isManaged) {
+                        "Profil '${it.name}' créé (UID ${it.id}) • VPN Direct Sans Tunnel actif & icônes parasites bloquées"
+                    } else {
+                        "Workspace '${it.name}' created and started (UID ${it.id})"
+                    }
                     refreshApps(context)
                 }
                 .onFailure {
@@ -398,7 +436,10 @@ class MainViewModel : ViewModel() {
             _isLoading.value = true
             manageProfileStateUseCase.delete(userId)
                 .onSuccess {
-                    _snackbarMessage.value = "Workspace (UID $userId) deleted."
+                    val activeIds = profiles.value.map { it.id }.filter { it != userId }.toSet()
+                    ProfileRepositoryImpl.purgeGhostLauncherIcons(context, activeIds)
+                    _snackbarMessage.value =
+                        "Profil (UID $userId) supprimé et toutes ses icônes ont été nettoyées de l'écran d'accueil."
                     if (_selectedProfileFilter.value == userId) {
                         _selectedProfileFilter.value = null
                     }

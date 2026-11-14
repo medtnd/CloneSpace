@@ -67,6 +67,8 @@ fun DashboardScreen(
     onToggleVpnBridge: (Boolean) -> Unit,
     onRefreshVpnStatus: () -> Unit,
     onSyncVpnApp: (String) -> Unit,
+    onToggleVpnDirectMode: (Boolean) -> Unit = {},
+    onPurgeGhostIcons: () -> Unit = {},
     onToggleIdentityShield: (Boolean) -> Unit,
     onActivateMaxIsolation: () -> Unit,
     onRotateAllIdentities: () -> Unit,
@@ -121,7 +123,9 @@ fun DashboardScreen(
                 vpnState = vpnState,
                 onToggleBridge = onToggleVpnBridge,
                 onRefreshVpn = onRefreshVpnStatus,
-                onSyncVpnApp = onSyncVpnApp
+                onSyncVpnApp = onSyncVpnApp,
+                onToggleDirectMode = onToggleVpnDirectMode,
+                onPurgeGhostIcons = onPurgeGhostIcons
             )
         }
 

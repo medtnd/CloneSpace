@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +58,8 @@ fun VpnBridgeCard(
     onToggleBridge: (Boolean) -> Unit,
     onRefreshVpn: () -> Unit,
     onSyncVpnApp: (String) -> Unit,
+    onToggleDirectMode: (Boolean) -> Unit = {},
+    onPurgeGhostIcons: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAlwaysOnSync by rememberSaveable { mutableStateOf(false) }
@@ -63,9 +67,10 @@ fun VpnBridgeCard(
         mutableStateOf(vpnState.activeVpnPackage.orEmpty())
     }
 
+    val isNativelyCovered = vpnState.nativeKernelCoveredProfileIds.isNotEmpty()
     val accentColor = when {
-        vpnState.isBridgeEnabled && vpnState.isPersonalVpnActive -> SuccessGreen
-        vpnState.isBridgeEnabled -> Color(0xFF06B6D4)
+        (vpnState.isBridgeEnabled || isNativelyCovered) && vpnState.isPersonalVpnActive -> SuccessGreen
+        vpnState.isBridgeEnabled || isNativelyCovered -> Color(0xFF06B6D4)
         vpnState.isPersonalVpnActive -> MaterialTheme.colorScheme.primary
         else -> WarningAmber
     }
@@ -96,7 +101,7 @@ fun VpnBridgeCard(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (vpnState.isBridgeEnabled) Icons.Rounded.VpnLock else Icons.Rounded.VpnKey,
+                            imageVector = if (vpnState.isBridgeEnabled || isNativelyCovered) Icons.Rounded.VpnLock else Icons.Rounded.VpnKey,
                             contentDescription = null,
                             tint = accentColor,
                             modifier = Modifier.size(22.dp)
@@ -108,17 +113,22 @@ fun VpnBridgeCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Partage VPN Espace Personnel",
+                                text = "VPN Espace Personnel (Sans Tunnel)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Text(
-                            text = if (vpnState.isPersonalVpnActive) {
-                                "VPN User 0 actif (${vpnState.vpnInterfaceName}) • Prêt à couvrir les autres profils"
-                            } else {
-                                "Relais Tunnel User 0 → Autres profils (127.0.0.1:${vpnState.relayPort})"
+                            text = when {
+                                vpnState.useDirectModeWithoutTunnel && vpnState.isPersonalVpnActive ->
+                                    "Routage Direct Kernel User 0 (${vpnState.vpnInterfaceName}) • Zéro Tunnel / Zéro Proxy"
+                                vpnState.useDirectModeWithoutTunnel ->
+                                    "Mode Direct Sans Tunnel (uidrange -> tun0) • Aucun proxy 127.0.0.1"
+                                vpnState.isPersonalVpnActive ->
+                                    "Mode Relais Proxy User 0 (${vpnState.vpnInterfaceName}) • 127.0.0.1:${vpnState.relayPort}"
+                                else ->
+                                    "Relais Proxy secours (127.0.0.1:${vpnState.relayPort})"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             fontSize = 11.sp,
@@ -146,6 +156,40 @@ fun VpnBridgeCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            // Mode selector: Direct Without Tunnel vs Proxy Relay
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = vpnState.useDirectModeWithoutTunnel,
+                    onClick = { onToggleDirectMode(true) },
+                    label = {
+                        Text(
+                            "Direct Sans Tunnel (tun0 natif)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    modifier = Modifier.testTag("vpn_mode_direct_chip")
+                )
+
+                FilterChip(
+                    selected = !vpnState.useDirectModeWithoutTunnel,
+                    onClick = { onToggleDirectMode(false) },
+                    label = {
+                        Text(
+                            "Tunnel Proxy (Work Profile)",
+                            fontSize = 11.sp
+                        )
+                    },
+                    modifier = Modifier.testTag("vpn_mode_proxy_chip")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             Text(
                 text = vpnState.statusDetail,
@@ -177,14 +221,15 @@ fun VpnBridgeCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
+                        val allCovered = vpnState.coveredProfileIds + vpnState.nativeKernelCoveredProfileIds
                         Text(
-                            text = if (vpnState.isBridgeEnabled) {
+                            text = if (vpnState.isBridgeEnabled || allCovered.isNotEmpty()) {
                                 "Profils couverts : ${
-                                    if (vpnState.coveredProfileIds.isEmpty()) "Tous"
-                                    else vpnState.coveredProfileIds.joinToString { "U$it" }
+                                    if (allCovered.isEmpty()) "Tous (Standard Secondary)"
+                                    else allCovered.joinToString { "U$it" }
                                 }"
                             } else {
-                                "Pont VPN : Désactivé"
+                                "Pont VPN : Prêt (Direct Sans Tunnel)"
                             },
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
@@ -193,7 +238,7 @@ fun VpnBridgeCard(
                     }
                 }
 
-                if (vpnState.isBridgeEnabled) {
+                if (vpnState.isBridgeEnabled || isNativelyCovered) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = SuccessGreen.copy(alpha = 0.15f)
@@ -210,7 +255,11 @@ fun VpnBridgeCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "127.0.0.1:${vpnState.relayPort} → ${vpnState.vpnInterfaceName}",
+                                text = if (vpnState.useDirectModeWithoutTunnel) {
+                                    "DIRECT ${vpnState.vpnInterfaceName} (Sans Tunnel)"
+                                } else {
+                                    "127.0.0.1:${vpnState.relayPort} → ${vpnState.vpnInterfaceName}"
+                                },
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = SuccessGreen
@@ -248,9 +297,11 @@ fun VpnBridgeCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (vpnState.isBridgeEnabled) {
-                            "Désactiver Pont VPN"
+                            "Désactiver Couverture VPN"
+                        } else if (vpnState.useDirectModeWithoutTunnel) {
+                            "Couvrir Sans Tunnel (tun0)"
                         } else {
-                            "Activer VPN sur les Profils"
+                            "Activer Pont VPN"
                         },
                         fontSize = 12.sp
                     )
@@ -271,6 +322,30 @@ fun VpnBridgeCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Always-On VPN", fontSize = 11.sp)
                 }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 1-click Ghost Launcher Icon Cleaner button for deleted Standard Secondary User profiles
+            OutlinedButton(
+                onClick = onPurgeGhostIcons,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("purge_ghost_icons_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CleaningServices,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Nettoyer Icônes Fantômes (Profils Supprimés)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
             AnimatedVisibility(visible = showAlwaysOnSync) {

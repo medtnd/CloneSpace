@@ -102,11 +102,11 @@ fun CreateProfileDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Option 2: Standard Secondary Profile
+                // Option 2: Standard Secondary Profile (Direct VPN without tunnel + clean icon removal)
                 ModeSelectionItem(
-                    title = "Standard Secondary User",
-                    description = "Completely distinct user environment with isolated storage. Cloned apps are launched via CloneSpace or shortcuts.",
-                    commandPreview = "pm create-user",
+                    title = "Standard Secondary User (VPN Direct Sans Tunnel)",
+                    description = "Rattaché au noyau User 0 (CLONE/Secondary) : hérite directement du VPN Personnel (tun0) SANS tunnel ni proxy, désactive les icônes système pré-installées et supprime proprement toutes ses icônes à la suppression du profil.",
+                    commandPreview = "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE",
                     isSelected = !isManagedProfile,
                     icon = Icons.Rounded.Person,
                     onClick = { isManagedProfile = false }

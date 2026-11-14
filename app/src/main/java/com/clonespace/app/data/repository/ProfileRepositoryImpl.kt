@@ -1,5 +1,8 @@
 package com.clonespace.app.data.repository
 
+import android.content.Context
+import androidx.core.content.pm.ShortcutManagerCompat
+import com.clonespace.app.CloneLaunchActivity
 import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.data.shizuku.ShellCommander
 import java.util.regex.Pattern
@@ -16,6 +19,290 @@ class ProfileRepositoryImpl : ProfileRepository {
     private val userInfoPattern = Pattern.compile(
         """UserInfo\{(\d+):([^:]+):([0-9a-fA-F]+)\}(?:\s*(running))?"""
     )
+
+    companion object {
+        // Core non-launcher system services required for Android & Google Play Store to operate
+        private val ESSENTIAL_CORE_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.google.android.webview",
+            "com.android.webview",
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.google.android.ext.services",
+            "com.android.providers.downloads",
+            "com.android.providers.media",
+            "com.google.android.providers.media.module",
+            "com.android.externalstorage",
+            "com.android.mtp"
+        )
+
+        // The ONLY 3 user-facing apps desired after profile creation: Play Store, Mes fichiers, Galerie
+        private val DESIRED_STARTER_APPS = listOf(
+            // 1. Google Play Store
+            "com.android.vending",
+            // 2. Mes fichiers (Samsung My Files + AOSP/OEM File Managers)
+            "com.sec.android.app.myfiles",
+            "com.google.android.documentsui",
+            "com.android.documentsui",
+            "com.mi.android.globalFileexplorer",
+            "com.coloros.filemanager",
+            "com.oneplus.filemanager",
+            // 3. Galerie (Samsung Gallery + OEM/AOSP Galleries)
+            "com.sec.android.gallery3d",
+            "com.miui.gallery",
+            "com.coloros.gallery3d",
+            "com.oneplus.gallery",
+            "com.android.gallery3d"
+        )
+
+        // Google bloatware & auto-provisioning packages that try to install/enable Google apps automatically
+        private val GOOGLE_AUTO_INSTALL_AND_BLOAT_PACKAGES = listOf(
+            "com.google.android.partnersetup",
+            "com.google.android.onetimeinitializer",
+            "com.google.android.apps.restore",
+            "com.google.android.setupwizard",
+            "com.android.managedprovisioning",
+            "com.google.android.gm",
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+            "com.android.chrome",
+            "com.google.android.apps.maps",
+            "com.google.android.apps.docs",
+            "com.google.android.apps.docs.editors.docs",
+            "com.google.android.apps.docs.editors.sheets",
+            "com.google.android.apps.docs.editors.slides",
+            "com.google.android.apps.photos",
+            "com.google.android.apps.tachyon",
+            "com.google.android.apps.meetings",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.apps.bard",
+            "com.google.android.calendar",
+            "com.google.android.keep",
+            "com.google.android.videos",
+            "com.google.android.music",
+            "com.google.android.apps.books",
+            "com.google.android.play.games",
+            "com.google.android.apps.magazines",
+            "com.google.android.apps.podcasts",
+            "com.google.android.apps.walletnfcrel",
+            "com.google.android.apps.nbu.paisa.user",
+            "com.google.android.apps.messaging",
+            "com.google.android.contacts",
+            "com.google.android.dialer",
+            "com.google.android.calculator",
+            "com.google.android.deskclock",
+            "com.google.android.apps.fitness",
+            "com.google.android.apps.translate",
+            "com.google.android.apps.chromecast.app",
+            "com.google.android.apps.subscriptions.red",
+            "com.google.android.apps.nbu.files",
+            "com.android.providers.downloads.ui"
+        )
+
+        private val KNOWN_LAUNCHERS = listOf(
+            "com.sec.android.app.launcher",
+            "com.google.android.apps.nexuslauncher",
+            "com.miui.home",
+            "com.android.launcher3",
+            "com.oppo.launcher",
+            "com.oneplus.launcher",
+            "com.huawei.android.launcher",
+            "com.nothing.launcher"
+        )
+
+        /**
+         * Queries all packages with a MAIN/LAUNCHER icon in the given user profile.
+         */
+        suspend fun getLauncherVisiblePackagesInProfile(userId: Int): Set<String> {
+            val packages = mutableSetOf<String>()
+            val queryCmd =
+                "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --user $userId 2>/dev/null"
+            val queryOut = ShellCommander.execute(queryCmd).getOrNull().orEmpty()
+            for (line in queryOut.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.contains("/") && !trimmed.startsWith(" ")) {
+                    val pkg = trimmed.substringBefore("/").trim()
+                    if (pkg.isNotEmpty() && !pkg.contains(" ")) {
+                        packages.add(pkg)
+                    }
+                } else if (trimmed.contains("/")) {
+                    val pkg = trimmed.substringBefore("/").substringAfterLast(" ").trim()
+                    if (pkg.isNotEmpty()) {
+                        packages.add(pkg)
+                    }
+                }
+            }
+
+            val thirdPartyOut = ShellCommander.execute("pm list packages -3 --user $userId 2>/dev/null")
+                .getOrNull().orEmpty()
+            for (line in thirdPartyOut.lineSequence()) {
+                val pkg = line.trim().removePrefix("package:").trim()
+                if (pkg.isNotEmpty()) {
+                    packages.add(pkg)
+                }
+            }
+            return packages
+        }
+
+        /**
+         * Configures a newly created profile so that:
+         * 1. Automatic Google suite installation (Gmail, YouTube, Chrome, Maps, Drive, Photos, Meet, Google Search, etc.)
+         *    and other pre-installed bloatware launcher apps are disabled and uninstalled.
+         * 2. ONLY Google Play Store, Mes fichiers (My Files), and Galerie (Gallery) are kept and explicitly installed/enabled.
+         */
+        suspend fun configureMinimalStarterAppsForProfile(userId: Int) {
+            if (userId == 0) return
+
+            val allowedSet = (ESSENTIAL_CORE_PACKAGES + DESIRED_STARTER_APPS + KNOWN_LAUNCHERS).toSet()
+
+            // Gather all launcher-visible apps in the new profile + any pre-installed com.google.* bloatware
+            val launcherPkgs = getLauncherVisiblePackagesInProfile(userId)
+            val googlePkgsOut = ShellCommander.execute("pm list packages --user $userId com.google 2>/dev/null")
+                .getOrNull().orEmpty()
+            val installedGooglePkgs = googlePkgsOut.lineSequence()
+                .map { it.trim().removePrefix("package:").trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+            val packagesToRemove = (launcherPkgs + installedGooglePkgs + GOOGLE_AUTO_INSTALL_AND_BLOAT_PACKAGES)
+                .filter { pkg ->
+                    !allowedSet.contains(pkg) &&
+                        !pkg.startsWith("com.aistudio.clonespace") &&
+                        pkg != "com.clonespace.app" &&
+                        !pkg.startsWith("com.google.android.overlay") &&
+                        !pkg.startsWith("com.google.android.modulemetadata") &&
+                        !pkg.startsWith("com.google.android.networkstack") &&
+                        !pkg.startsWith("com.google.android.captiveportallogin") &&
+                        !pkg.startsWith("com.google.android. tethering")
+                }
+                .toSet()
+
+            val cmds = mutableListOf<String>()
+
+            // Block Google Partner Setup / Auto-Restore / Play Auto-Install before they queue background downloads
+            cmds.add("settings put --user $userId secure user_setup_complete 1")
+            cmds.add("settings put --user $userId secure tv_user_setup_complete 1")
+            cmds.add("settings put --user $userId global device_provisioned 1")
+
+            for (pkg in packagesToRemove) {
+                cmds.add("pm disable-user --user $userId $pkg 2>/dev/null ; pm uninstall --user $userId $pkg 2>/dev/null || true")
+            }
+
+            // Explicitly ensure ONLY Play Store, Mes fichiers, and Galerie (plus GMS/WebView) are installed and enabled in this profile
+            val packagesToEnsurePresent = listOf(
+                "com.google.android.gms",
+                "com.google.android.gsf",
+                "com.android.vending",
+                "com.sec.android.app.myfiles",
+                "com.google.android.documentsui",
+                "com.android.documentsui",
+                "com.mi.android.globalFileexplorer",
+                "com.coloros.filemanager",
+                "com.oneplus.filemanager",
+                "com.sec.android.gallery3d",
+                "com.miui.gallery",
+                "com.coloros.gallery3d",
+                "com.oneplus.gallery",
+                "com.android.gallery3d"
+            )
+            for (pkg in packagesToEnsurePresent) {
+                cmds.add("pm install-existing --user $userId $pkg 2>/dev/null ; pm enable --user $userId $pkg 2>/dev/null || true")
+            }
+
+            // Execute in batches to avoid command length limits
+            cmds.chunked(25).forEach { chunk ->
+                ShellCommander.execute(chunk.joinToString(" ; "))
+            }
+        }
+
+        /**
+         * Refreshes the system Home Launcher and purges any orphaned shortcuts or ghost clone icons
+         * left behind when a Standard Secondary User / Clone profile was deleted.
+         */
+        suspend fun purgeGhostLauncherIcons(context: Context?, activeUserIds: Set<Int>): Int {
+            var cleanedItems = 0
+
+            // 1. Clean up orphaned CloneSpace pinned & dynamic shortcuts via ShortcutManagerCompat
+            if (context != null) {
+                try {
+                    val allShortcuts = ShortcutManagerCompat.getShortcuts(
+                        context,
+                        ShortcutManagerCompat.FLAG_MATCH_PINNED or
+                            ShortcutManagerCompat.FLAG_MATCH_DYNAMIC or
+                            ShortcutManagerCompat.FLAG_MATCH_CACHED or
+                            ShortcutManagerCompat.FLAG_MATCH_MANIFEST
+                    )
+                    val orphanedShortcutIds = allShortcuts.mapNotNull { shortcut ->
+                        val id = shortcut.id
+                        if (id.startsWith("clonespace_")) {
+                            val parts = id.split("_")
+                            val uid = parts.getOrNull(1)?.toIntOrNull()
+                            if (uid != null && !activeUserIds.contains(uid)) {
+                                id
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    }
+                    if (orphanedShortcutIds.isNotEmpty()) {
+                        cleanedItems += orphanedShortcutIds.size
+                        ShortcutManagerCompat.disableShortcuts(
+                            context,
+                            orphanedShortcutIds,
+                            "Ce profil a été supprimé."
+                        )
+                        ShortcutManagerCompat.removeLongLivedShortcuts(context, orphanedShortcutIds)
+                        ShortcutManagerCompat.removeDynamicShortcuts(context, orphanedShortcutIds)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            // 2. Finalize removal of any half-deleted / guest / orphaned profiles in UserManager
+            val rawUsers = ShellCommander.execute("pm list users").getOrNull().orEmpty()
+            val orphanRegex = Regex("""UserInfo\{(\d+):[^}]*\}.*(?:removed|partial|guest)""", RegexOption.IGNORE_CASE)
+            for (line in rawUsers.lines()) {
+                val m = orphanRegex.find(line)
+                val orphanId = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (orphanId != null && orphanId != 0) {
+                    ShellCommander.execute("am stop-user -f $orphanId 2>/dev/null ; pm remove-user $orphanId 2>/dev/null || true")
+                    cleanedItems++
+                }
+            }
+
+            // 3. Detect the current default Home Launcher and force-refresh its icon cache
+            val resolvedHome = ShellCommander.execute(
+                "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null"
+            ).getOrNull().orEmpty()
+
+            val detectedLauncher = resolvedHome.lines()
+                .lastOrNull { it.contains("/") }
+                ?.substringBefore("/")
+                ?.trim()
+
+            val launchersToRefresh = LinkedHashSet<String>()
+            if (!detectedLauncher.isNullOrBlank() && detectedLauncher != "android") {
+                launchersToRefresh.add(detectedLauncher)
+            }
+            launchersToRefresh.addAll(KNOWN_LAUNCHERS)
+
+            val stopLauncherCmds = launchersToRefresh.joinToString(" ; ") { pkg ->
+                "am force-stop $pkg 2>/dev/null || true"
+            }
+            ShellCommander.execute(
+                "cmd shortcut reset-throttling 2>/dev/null || true ; $stopLauncherCmds"
+            )
+            return cleanedItems
+        }
+    }
 
     override suspend fun refreshProfiles(): Result<List<UserProfile>> {
         val result = ShellCommander.execute("pm list users")
@@ -42,11 +329,12 @@ class ProfileRepositoryImpl : ProfileRepository {
         val command = if (isManaged) {
             "pm create-user --profileOf 0 --managed \"$sanitizedName\""
         } else {
-            // Link secondary/Space Pro profile to User 0 (--profileOf 0) when supported so SystemUI Recents
-            // natively merges its tasks into User 0's multitasking view, falling back to standard create-user
+            // Link Standard Secondary User to User 0 (--profileOf 0 --user-type android.os.usertype.profile.CLONE)
+            // when supported so Android's Vpn.java NATIVELY routes this profile through User 0's Personal VPN (tun0)
+            // WITHOUT any tunnel/proxy, and SystemUI Recents merges its tasks into Multitasking.
             "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\" || " +
-                "pm create-user --profileOf 0 --managed \"$sanitizedName\" || " +
-                "pm create-user \"$sanitizedName\""
+                "pm create-user \"$sanitizedName\" || " +
+                "pm create-user --profileOf 0 --managed \"$sanitizedName\""
         }
 
         val result = ShellCommander.execute(command)
@@ -57,14 +345,17 @@ class ProfileRepositoryImpl : ProfileRepository {
             val newUserId = idMatch?.groupValues?.get(1)?.toIntOrNull()
                 ?: throw IllegalStateException("Could not parse user ID from output: $output")
 
-            // Auto start, unlock in background, disable quiet mode, and set user_setup_complete=1
-            // so AOSP RecentTasks.isVisibleRecentTask() displays apps from this profile in Multitasking
+            // 1. Start user, unlock in background, disable quiet mode, and set user_setup_complete=1
             ShellCommander.execute(
                 "am start-user -w $newUserId ; " +
                     "cmd user set-quiet-mode --user $newUserId false ; " +
                     "settings put --user $newUserId secure user_setup_complete 1 ; " +
                     "settings put --user $newUserId global device_provisioned 1"
             )
+
+            // 2. Remove all auto-installed Google bloatware & pre-populated system apps, keeping ONLY:
+            //    Play Store, Mes fichiers (My Files), and Galerie (Gallery).
+            configureMinimalStarterAppsForProfile(newUserId)
 
             // Refresh profiles
             refreshProfiles()
@@ -108,9 +399,34 @@ class ProfileRepositoryImpl : ProfileRepository {
         if (userId == 0) {
             return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be deleted."))
         }
-        val result = ShellCommander.execute("pm remove-user $userId")
+
+        // 1. Remove Recents task cards for this profile
+        CloneLaunchActivity.removeAllCardsForUser(userId)
+
+        // 2. Ensure the profile is briefly started so PackageManager can broadcast ACTION_PACKAGE_REMOVED
+        // for every app icon in this profile before the user is removed (fixes Samsung One UI & Android
+        // Clone profile ghost icons staying on the Home Screen after pm remove-user).
+        ShellCommander.execute("am start-user -w $userId 2>/dev/null || true")
+        val packagesToRemove = getLauncherVisiblePackagesInProfile(userId)
+            .filter { it != "android" && it != "com.android.systemui" }
+
+        if (packagesToRemove.isNotEmpty()) {
+            val uninstallAllCmd = packagesToRemove.joinToString(" ; ") { pkg ->
+                "pm disable-user --user $userId $pkg 2>/dev/null ; pm uninstall --user $userId $pkg 2>/dev/null || true"
+            }
+            ShellCommander.execute(uninstallAllCmd)
+        }
+
+        // 3. Stop and remove the user profile from Android UserManager
+        val result = ShellCommander.execute(
+            "am stop-user -f $userId 2>/dev/null ; pm remove-user $userId"
+        )
+
         return result.mapCatching {
-            refreshProfiles()
+            val refreshed = refreshProfiles().getOrDefault(emptyList())
+            val activeIds = refreshed.map { it.id }.toSet()
+            // 4. Refresh the Home Launcher and purge any remaining shortcuts/ghost icons
+            purgeGhostLauncherIcons(null, activeIds)
             Unit
         }
     }
@@ -120,6 +436,7 @@ class ProfileRepositoryImpl : ProfileRepository {
         val lines = output.lines()
 
         for (line in lines) {
+            if (line.contains("(removed)", ignoreCase = true)) continue
             val matcher = userInfoPattern.matcher(line)
             if (matcher.find()) {
                 val idStr = matcher.group(1) ?: continue

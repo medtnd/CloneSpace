@@ -43,6 +43,21 @@ class CloneLaunchActivity : Activity() {
             }
         }
 
+        fun removeAllCardsForUser(userId: Int) {
+            val prefix = "$userId:"
+            val keysToRemove = activeCards.keys().toList().filter { it.startsWith(prefix) }
+            for (key in keysToRemove) {
+                val act = activeCards.remove(key)?.get()
+                act?.runOnUiThread {
+                    try {
+                        act.finishAndRemoveTask()
+                    } catch (_: Throwable) {
+                        act.finish()
+                    }
+                }
+            }
+        }
+
         fun launchWithRecentsTaskCard(
             context: Context,
             targetUserId: Int,

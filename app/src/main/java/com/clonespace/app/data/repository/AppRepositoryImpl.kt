@@ -131,7 +131,7 @@ class AppRepositoryImpl : AppRepository {
         targetUserId: Int,
         packageName: String
     ): Result<Unit> {
-        val cmd = "pm install-existing --user $targetUserId $packageName"
+        val cmd = "pm install-existing --user $targetUserId $packageName ; pm enable --user $targetUserId $packageName 2>/dev/null || true"
         val result = ShellCommander.execute(cmd)
         return result.mapCatching {
             // Update local state flow
@@ -150,7 +150,9 @@ class AppRepositoryImpl : AppRepository {
 
         for ((index, pkg) in packageNames.withIndex()) {
             onProgress(index + 1, total, pkg)
-            val result = ShellCommander.execute("pm install-existing --user $targetUserId $pkg")
+            val result = ShellCommander.execute(
+                "pm install-existing --user $targetUserId $pkg ; pm enable --user $targetUserId $pkg 2>/dev/null || true"
+            )
             if (result.isSuccess) {
                 successCount++
                 updateAppMembership(pkg, targetUserId, isAdded = true)
@@ -163,7 +165,7 @@ class AppRepositoryImpl : AppRepository {
         targetUserId: Int,
         packageName: String
     ): Result<Unit> {
-        val cmd = "pm uninstall --user $targetUserId $packageName"
+        val cmd = "pm disable-user --user $targetUserId $packageName 2>/dev/null ; pm uninstall --user $targetUserId $packageName"
         val result = ShellCommander.execute(cmd)
         return result.mapCatching {
             CloneLaunchActivity.removeRecentsCard(targetUserId, packageName)

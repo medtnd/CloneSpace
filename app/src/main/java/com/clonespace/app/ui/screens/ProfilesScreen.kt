@@ -42,6 +42,8 @@ fun ProfilesScreen(
     onToggleVpnBridge: (Boolean) -> Unit,
     onRefreshVpnStatus: () -> Unit,
     onSyncVpnApp: (String) -> Unit,
+    onToggleVpnDirectMode: (Boolean) -> Unit = {},
+    onPurgeGhostIcons: () -> Unit = {},
     onToggleIdentityShield: (Boolean) -> Unit,
     onActivateMaxIsolation: () -> Unit,
     onRotateAllIdentities: () -> Unit,
@@ -88,7 +90,9 @@ fun ProfilesScreen(
                     vpnState = vpnState,
                     onToggleBridge = onToggleVpnBridge,
                     onRefreshVpn = onRefreshVpnStatus,
-                    onSyncVpnApp = onSyncVpnApp
+                    onSyncVpnApp = onSyncVpnApp,
+                    onToggleDirectMode = onToggleVpnDirectMode,
+                    onPurgeGhostIcons = onPurgeGhostIcons
                 )
             }
 
@@ -138,6 +142,7 @@ fun ProfilesScreen(
 
             items(profiles, key = { it.id }) { profile ->
                 val isVpnCovered = (profile.id == 0 && vpnState.isPersonalVpnActive) ||
+                    vpnState.nativeKernelCoveredProfileIds.contains(profile.id) ||
                     (vpnState.isBridgeEnabled && vpnState.coveredProfileIds.contains(profile.id))
                 val identityAlias = identityShieldState.shieldedProfiles[profile.id]
                 ProfileCard(

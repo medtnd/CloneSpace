@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">CloneSpace</string>
+    <string name="shortcut_launch_label">Lancer le clone</string>
+    <string name="shizuku_permission_rationale">CloneSpace utilise Shizuku (shell ADB sans root) pour gérer les profils Space Pro et afficher les applications clonées dans le multitâche.</string>
+</resources>

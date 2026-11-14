@@ -1,0 +1,483 @@
+package com.clonespace.app.ui.viewmodel
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.clonespace.app.data.model.AppCloneItem
+import com.clonespace.app.data.model.CommandLog
+import com.clonespace.app.data.model.ShizukuState
+import com.clonespace.app.data.model.UserProfile
+import com.clonespace.app.data.privacy.DeviceIdentityShieldManager
+import com.clonespace.app.data.privacy.IdentityShieldState
+import com.clonespace.app.data.repository.AppRepositoryImpl
+import com.clonespace.app.data.repository.ProfileRepositoryImpl
+import com.clonespace.app.data.shizuku.ShellCommander
+import com.clonespace.app.data.shizuku.ShizukuManager
+import com.clonespace.app.data.vpn.PersonalVpnBridgeManager
+import com.clonespace.app.data.vpn.PersonalVpnState
+import com.clonespace.app.domain.usecase.CloneAppUseCase
+import com.clonespace.app.domain.usecase.CreateProfileUseCase
+import com.clonespace.app.domain.usecase.GetInstalledAppsUseCase
+import com.clonespace.app.domain.usecase.GetProfilesUseCase
+import com.clonespace.app.domain.usecase.LaunchClonedAppUseCase
+import com.clonespace.app.domain.usecase.ManageProfileStateUseCase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class MainViewModel : ViewModel() {
+
+    // Repositories
+    private val profileRepository = ProfileRepositoryImpl()
+    private val appRepository = AppRepositoryImpl()
+
+    // Use cases
+    private val getProfilesUseCase = GetProfilesUseCase(profileRepository)
+    private val createProfileUseCase = CreateProfileUseCase(profileRepository)
+    private val manageProfileStateUseCase = ManageProfileStateUseCase(profileRepository)
+    private val getInstalledAppsUseCase = GetInstalledAppsUseCase(appRepository)
+    private val cloneAppUseCase = CloneAppUseCase(appRepository)
+    private val launchClonedAppUseCase = LaunchClonedAppUseCase(appRepository)
+
+    // Shizuku state
+    val shizukuState: StateFlow<ShizukuState> = ShizukuManager.state
+
+    // Personal Space VPN Bridge state
+    val vpnState: StateFlow<PersonalVpnState> = PersonalVpnBridgeManager.state
+
+    // Per-Profile Anti-Fingerprinting / Widevine / KeyStore Shield state
+    val identityShieldState: StateFlow<IdentityShieldState> = DeviceIdentityShieldManager.state
+
+    // Live terminal command logs
+    val terminalLogs: StateFlow<List<CommandLog>> = ShellCommander.logs
+
+    // Profiles
+    val profiles: StateFlow<List<UserProfile>> = getProfilesUseCase.profilesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // All Apps
+    private val allApps: StateFlow<List<AppCloneItem>> = getInstalledAppsUseCase.appsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Filters and UI states
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _includeSystemApps = MutableStateFlow(false)
+    val includeSystemApps: StateFlow<Boolean> = _includeSystemApps.asStateFlow()
+
+    private val _selectedProfileFilter = MutableStateFlow<Int?>(null)
+    val selectedProfileFilter: StateFlow<Int?> = _selectedProfileFilter.asStateFlow()
+
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    // Multi-selection state for batch cloning
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedPackages = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPackages: StateFlow<Set<String>> = _selectedPackages.asStateFlow()
+
+    // Batch progress
+    private val _isBatchCloning = MutableStateFlow(false)
+    val isBatchCloning: StateFlow<Boolean> = _isBatchCloning.asStateFlow()
+
+    private val _batchCurrent = MutableStateFlow(0)
+    val batchCurrent: StateFlow<Int> = _batchCurrent.asStateFlow()
+
+    private val _batchTotal = MutableStateFlow(0)
+    val batchTotal: StateFlow<Int> = _batchTotal.asStateFlow()
+
+    private val _currentBatchPackage = MutableStateFlow<String?>(null)
+    val currentBatchPackage: StateFlow<String?> = _currentBatchPackage.asStateFlow()
+
+    // Filtered apps combining query, system app filter, and profile filter
+    val filteredApps: StateFlow<List<AppCloneItem>> = combine(
+        allApps,
+        _searchQuery,
+        _selectedProfileFilter
+    ) { apps, query, profileId ->
+        apps.filter { item ->
+            val matchesQuery = query.isBlank() ||
+                    item.appLabel.contains(query, ignoreCase = true) ||
+                    item.packageName.contains(query, ignoreCase = true)
+
+            val matchesProfile = profileId == null || item.isInstalledIn(profileId)
+
+            matchesQuery && matchesProfile
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setIncludeSystemApps(context: Context, include: Boolean) {
+        _includeSystemApps.value = include
+        refreshApps(context)
+    }
+
+    fun setSelectedProfileFilter(profileId: Int?) {
+        _selectedProfileFilter.value = profileId
+    }
+
+    fun toggleSelectionMode() {
+        val newMode = !_isSelectionMode.value
+        _isSelectionMode.value = newMode
+        if (!newMode) {
+            _selectedPackages.value = emptySet()
+        }
+    }
+
+    fun togglePackageSelection(packageName: String) {
+        val set = _selectedPackages.value.toMutableSet()
+        if (set.contains(packageName)) {
+            set.remove(packageName)
+        } else {
+            set.add(packageName)
+        }
+        _selectedPackages.value = set
+    }
+
+    fun selectAllFilteredApps() {
+        val allPkgs = filteredApps.value.map { it.packageName }.toSet()
+        _selectedPackages.value = allPkgs
+    }
+
+    fun clearSelection() {
+        _selectedPackages.value = emptySet()
+        _isSelectionMode.value = false
+    }
+
+    fun dismissSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun requestShizukuPermission() {
+        ShizukuManager.requestPermission()
+    }
+
+    fun refreshShizuku(context: Context) {
+        ShizukuManager.refresh(context)
+        refreshProfilesAndApps(context)
+    }
+
+    fun refreshProfilesAndApps(context: Context) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            PersonalVpnBridgeManager.refreshVpnStatus(context)
+            DeviceIdentityShieldManager.inspectLocalIdentity(context)
+            getProfilesUseCase().onSuccess { profs ->
+                getInstalledAppsUseCase(context, profs, _includeSystemApps.value)
+                if (vpnState.value.isBridgeEnabled) {
+                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profs)
+                }
+                if (identityShieldState.value.isShieldEnabled) {
+                    DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profs)
+                } else {
+                    DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profs)
+                }
+            }.onFailure { err ->
+                _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+            }
+            _isLoading.value = false
+        }
+    }
+
+    fun verifyCrossProfileIdentity(context: Context) {
+        viewModelScope.launch {
+            DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profiles.value)
+                .onSuccess {
+                    _snackbarMessage.value = "Comparaison User 0 vs Profil secondaire mise à jour."
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur vérification : ${err.message}"
+                }
+        }
+    }
+
+    fun refreshIdentityProbe(context: Context) {
+        viewModelScope.launch {
+            val state = DeviceIdentityShieldManager.inspectLocalIdentity(context)
+            DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profiles.value)
+            _snackbarMessage.value =
+                "Empreinte analysée • Widevine ${state.widevineSecurityLevel} (${state.user0WidevineIdPreview})"
+        }
+    }
+
+    fun toggleIdentityShield(context: Context, enable: Boolean) {
+        viewModelScope.launch {
+            if (enable) {
+                DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profiles.value)
+                    .onSuccess { state ->
+                        _snackbarMessage.value = state.statusMessage
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur Bouclier Identité : ${err.message}"
+                    }
+            } else {
+                DeviceIdentityShieldManager.disableShield(profiles.value)
+                    .onSuccess { state ->
+                        _snackbarMessage.value = state.statusMessage
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur désactivation Bouclier : ${err.message}"
+                    }
+            }
+        }
+    }
+
+    fun rotateAllProfileIdentities(context: Context) {
+        viewModelScope.launch {
+            DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profiles.value)
+                .onSuccess { state ->
+                    _snackbarMessage.value = state.statusMessage
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur régénération : ${err.message}"
+                }
+        }
+    }
+
+    fun rotateSingleProfileIdentity(context: Context, profileId: Int) {
+        viewModelScope.launch {
+            DeviceIdentityShieldManager.rotateSingleProfileIdentity(context, profileId)
+                .onSuccess { alias ->
+                    DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profiles.value, profileId)
+                    _snackbarMessage.value =
+                        "Identité UID $profileId régénérée (ANDROID_ID: ${alias.mockedAndroidId})"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur régénération UID $profileId : ${err.message}"
+                }
+        }
+    }
+
+    fun setMaskWidevineDrm(enabled: Boolean) {
+        DeviceIdentityShieldManager.setMaskWidevineDrm(enabled)
+    }
+
+    fun setIsolateKeyStoreAttestation(enabled: Boolean) {
+        DeviceIdentityShieldManager.setIsolateKeyStoreAttestation(enabled)
+    }
+
+    fun setConcealAdbAndDevMode(enabled: Boolean) {
+        DeviceIdentityShieldManager.setConcealAdbAndDevMode(enabled)
+    }
+
+    fun setHardRotateAppSsaidOnApply(enabled: Boolean) {
+        DeviceIdentityShieldManager.setHardRotateAppSsaidOnApply(enabled)
+    }
+
+    fun refreshVpnStatus(context: Context) {
+        viewModelScope.launch {
+            val state = PersonalVpnBridgeManager.refreshVpnStatus(context)
+            _snackbarMessage.value = if (state.isPersonalVpnActive) {
+                "VPN Espace Personnel détecté sur ${state.vpnInterfaceName}"
+            } else {
+                "Aucun VPN actif détecté sur User 0 (Relais prêt sur 127.0.0.1:${state.relayPort})"
+            }
+        }
+    }
+
+    fun toggleVpnBridge(context: Context, enable: Boolean) {
+        viewModelScope.launch {
+            if (enable) {
+                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
+                    .onSuccess { state ->
+                        _snackbarMessage.value =
+                            "Pont VPN activé : les autres profils passent par le VPN de l'espace personnel (127.0.0.1:${state.relayPort})"
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur Pont VPN : ${err.message}"
+                    }
+            } else {
+                PersonalVpnBridgeManager.disableVpnBridge(context, profiles.value)
+                    .onSuccess {
+                        _snackbarMessage.value = "Pont VPN inter-profils désactivé."
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur désactivation VPN : ${err.message}"
+                    }
+            }
+        }
+    }
+
+    fun syncVpnAppToProfiles(vpnPackage: String) {
+        viewModelScope.launch {
+            PersonalVpnBridgeManager.syncVpnAppToProfiles(vpnPackage, profiles.value)
+                .onSuccess { count ->
+                    _snackbarMessage.value = "App VPN ($vpnPackage) propagée en Always-On sur $count profil(s)."
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur synchronisation VPN : ${err.message}"
+                }
+        }
+    }
+
+    fun refreshApps(context: Context) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            getInstalledAppsUseCase(context, profiles.value, _includeSystemApps.value)
+            _isLoading.value = false
+        }
+    }
+
+    fun createWorkspace(context: Context, name: String, isManaged: Boolean) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            createProfileUseCase(name, isManaged)
+                .onSuccess {
+                    if (vpnState.value.isBridgeEnabled) {
+                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
+                    }
+                    _snackbarMessage.value = "Workspace '${it.name}' created and started (UID ${it.id})"
+                    refreshApps(context)
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Failed to create workspace: ${it.message}"
+                }
+            _isLoading.value = false
+        }
+    }
+
+    fun startProfile(userId: Int) {
+        viewModelScope.launch {
+            manageProfileStateUseCase.start(userId)
+                .onSuccess {
+                    _snackbarMessage.value = "Workspace (UID $userId) started."
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Error starting profile: ${it.message}"
+                }
+        }
+    }
+
+    fun stopProfile(userId: Int) {
+        viewModelScope.launch {
+            manageProfileStateUseCase.stop(userId)
+                .onSuccess {
+                    _snackbarMessage.value = "Workspace (UID $userId) stopped."
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Error stopping profile: ${it.message}"
+                }
+        }
+    }
+
+    fun deleteProfile(context: Context, userId: Int) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            manageProfileStateUseCase.delete(userId)
+                .onSuccess {
+                    _snackbarMessage.value = "Workspace (UID $userId) deleted."
+                    if (_selectedProfileFilter.value == userId) {
+                        _selectedProfileFilter.value = null
+                    }
+                    refreshApps(context)
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Error deleting profile: ${it.message}"
+                }
+            _isLoading.value = false
+        }
+    }
+
+    fun cloneApp(targetUserId: Int, packageName: String) {
+        viewModelScope.launch {
+            cloneAppUseCase.cloneSingle(targetUserId, packageName)
+                .onSuccess {
+                    _snackbarMessage.value = "Cloned $packageName to User $targetUserId"
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Clone failed: ${it.message}"
+                }
+        }
+    }
+
+    fun startBatchClone(targetUserId: Int, onComplete: () -> Unit) {
+        val packagesToClone = _selectedPackages.value.toList()
+        if (packagesToClone.isEmpty()) return
+
+        viewModelScope.launch {
+            _isBatchCloning.value = true
+            _batchTotal.value = packagesToClone.size
+            _batchCurrent.value = 0
+
+            cloneAppUseCase.cloneBatch(targetUserId, packagesToClone) { current, total, pkg ->
+                _batchCurrent.value = current
+                _batchTotal.value = total
+                _currentBatchPackage.value = pkg
+            }.onSuccess { successCount ->
+                _snackbarMessage.value = "Batch cloned $successCount / ${packagesToClone.size} apps to User $targetUserId"
+                clearSelection()
+            }.onFailure {
+                _snackbarMessage.value = "Batch clone failed: ${it.message}"
+            }
+
+            _isBatchCloning.value = false
+            onComplete()
+        }
+    }
+
+    fun removeClone(targetUserId: Int, packageName: String) {
+        viewModelScope.launch {
+            cloneAppUseCase.removeClone(targetUserId, packageName)
+                .onSuccess {
+                    _snackbarMessage.value = "Removed $packageName from User $targetUserId"
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Remove failed: ${it.message}"
+                }
+        }
+    }
+
+    fun launchApp(targetUserId: Int, packageName: String, context: Context? = null) {
+        viewModelScope.launch {
+            val appLabel = allApps.value.find { it.packageName == packageName }?.appLabel
+            if (context != null && targetUserId != 0) {
+                try {
+                    com.clonespace.app.CloneLaunchActivity.launchWithRecentsTaskCard(
+                        context = context,
+                        targetUserId = targetUserId,
+                        packageName = packageName,
+                        appLabel = appLabel
+                    )
+                    _snackbarMessage.value = "Launched $packageName in User $targetUserId"
+                    return@launch
+                } catch (_: Throwable) {
+                    // Fallback to direct shell launch
+                }
+            }
+            launchClonedAppUseCase(targetUserId, packageName)
+                .onSuccess {
+                    _snackbarMessage.value = "Launched $packageName in User $targetUserId"
+                }
+                .onFailure {
+                    _snackbarMessage.value = "Launch error: ${it.message}"
+                }
+        }
+    }
+
+    fun pinShortcut(context: Context, targetUserId: Int, packageName: String, appLabel: String) {
+        cloneAppUseCase.pinShortcut(context, targetUserId, packageName, appLabel)
+            .onSuccess {
+                _snackbarMessage.value = "Shortcut added to home screen."
+            }
+            .onFailure {
+                _snackbarMessage.value = "Shortcut error: ${it.message}"
+            }
+    }
+
+    fun clearTerminalLogs() {
+        ShellCommander.clearLogs()
+    }
+}

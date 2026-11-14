@@ -68,6 +68,7 @@ fun DashboardScreen(
     onRefreshVpnStatus: () -> Unit,
     onSyncVpnApp: (String) -> Unit,
     onToggleIdentityShield: (Boolean) -> Unit,
+    onActivateMaxIsolation: () -> Unit,
     onRotateAllIdentities: () -> Unit,
     onVerifyCrossProfile: () -> Unit,
     onRefreshIdentityProbe: () -> Unit,
@@ -75,6 +76,8 @@ fun DashboardScreen(
     onToggleIsolateKeyStore: (Boolean) -> Unit,
     onToggleConcealAdb: (Boolean) -> Unit,
     onToggleHardRotateSsaid: (Boolean) -> Unit,
+    onToggleDisplayAndDiskEntropy: (Boolean) -> Unit,
+    onToggleStrictAppOps: (Boolean) -> Unit,
     onOpenOemGuide: () -> Unit,
     onOpenAboutDev: () -> Unit,
     onSelectProfileFilter: (Int?) -> Unit,
@@ -127,13 +130,16 @@ fun DashboardScreen(
             IdentityShieldCard(
                 shieldState = identityShieldState,
                 onToggleShield = onToggleIdentityShield,
+                onActivateMaxIsolation = onActivateMaxIsolation,
                 onRotateAllProfiles = onRotateAllIdentities,
                 onVerifyCrossProfile = onVerifyCrossProfile,
                 onRefreshProbe = onRefreshIdentityProbe,
                 onToggleMaskWidevine = onToggleMaskWidevine,
                 onToggleIsolateKeyStore = onToggleIsolateKeyStore,
                 onToggleConcealAdb = onToggleConcealAdb,
-                onToggleHardRotateSsaid = onToggleHardRotateSsaid
+                onToggleHardRotateSsaid = onToggleHardRotateSsaid,
+                onToggleDisplayAndDiskEntropy = onToggleDisplayAndDiskEntropy,
+                onToggleStrictAppOps = onToggleStrictAppOps
             )
         }
 

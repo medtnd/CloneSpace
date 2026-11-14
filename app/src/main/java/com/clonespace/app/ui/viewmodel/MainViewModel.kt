@@ -261,6 +261,18 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun activateMaxIsolation(context: Context) {
+        viewModelScope.launch {
+            DeviceIdentityShieldManager.activateMaxIsolationFortress(context, profiles.value)
+                .onSuccess { state ->
+                    _snackbarMessage.value = state.statusMessage
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur Isolation Maximum : ${err.message}"
+                }
+        }
+    }
+
     fun setMaskWidevineDrm(enabled: Boolean) {
         DeviceIdentityShieldManager.setMaskWidevineDrm(enabled)
     }
@@ -275,6 +287,14 @@ class MainViewModel : ViewModel() {
 
     fun setHardRotateAppSsaidOnApply(enabled: Boolean) {
         DeviceIdentityShieldManager.setHardRotateAppSsaidOnApply(enabled)
+    }
+
+    fun setSpoofDisplayAndDiskEntropy(enabled: Boolean) {
+        DeviceIdentityShieldManager.setSpoofDisplayAndDiskEntropy(enabled)
+    }
+
+    fun setStrictAppOpsSensorClipboardLock(enabled: Boolean) {
+        DeviceIdentityShieldManager.setStrictAppOpsSensorClipboardLock(enabled)
     }
 
     fun refreshVpnStatus(context: Context) {

@@ -43,6 +43,7 @@ fun ProfilesScreen(
     onRefreshVpnStatus: () -> Unit,
     onSyncVpnApp: (String) -> Unit,
     onToggleIdentityShield: (Boolean) -> Unit,
+    onActivateMaxIsolation: () -> Unit,
     onRotateAllIdentities: () -> Unit,
     onRotateSingleProfileIdentity: (Int) -> Unit,
     onVerifyCrossProfile: () -> Unit,
@@ -51,6 +52,8 @@ fun ProfilesScreen(
     onToggleIsolateKeyStore: (Boolean) -> Unit,
     onToggleConcealAdb: (Boolean) -> Unit,
     onToggleHardRotateSsaid: (Boolean) -> Unit,
+    onToggleDisplayAndDiskEntropy: (Boolean) -> Unit,
+    onToggleStrictAppOps: (Boolean) -> Unit,
     onStartProfile: (Int) -> Unit,
     onStopProfile: (Int) -> Unit,
     onDeleteProfile: (Int) -> Unit,
@@ -94,13 +97,16 @@ fun ProfilesScreen(
                 IdentityShieldCard(
                     shieldState = identityShieldState,
                     onToggleShield = onToggleIdentityShield,
+                    onActivateMaxIsolation = onActivateMaxIsolation,
                     onRotateAllProfiles = onRotateAllIdentities,
                     onVerifyCrossProfile = onVerifyCrossProfile,
                     onRefreshProbe = onRefreshIdentityProbe,
                     onToggleMaskWidevine = onToggleMaskWidevine,
                     onToggleIsolateKeyStore = onToggleIsolateKeyStore,
                     onToggleConcealAdb = onToggleConcealAdb,
-                    onToggleHardRotateSsaid = onToggleHardRotateSsaid
+                    onToggleHardRotateSsaid = onToggleHardRotateSsaid,
+                    onToggleDisplayAndDiskEntropy = onToggleDisplayAndDiskEntropy,
+                    onToggleStrictAppOps = onToggleStrictAppOps
                 )
             }
 

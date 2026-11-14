@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +60,7 @@ import com.clonespace.app.ui.theme.WarningAmber
 fun IdentityShieldCard(
     shieldState: IdentityShieldState,
     onToggleShield: (Boolean) -> Unit,
+    onActivateMaxIsolation: () -> Unit,
     onRotateAllProfiles: () -> Unit,
     onVerifyCrossProfile: () -> Unit,
     onRefreshProbe: () -> Unit,
@@ -66,6 +68,8 @@ fun IdentityShieldCard(
     onToggleIsolateKeyStore: (Boolean) -> Unit,
     onToggleConcealAdb: (Boolean) -> Unit,
     onToggleHardRotateSsaid: (Boolean) -> Unit,
+    onToggleDisplayAndDiskEntropy: (Boolean) -> Unit,
+    onToggleStrictAppOps: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showComparator by rememberSaveable { mutableStateOf(true) }
@@ -118,13 +122,13 @@ fun IdentityShieldCard(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Bouclier & Vérificateur d'Empreinte",
+                            text = "Isolation Maximum (Mode Forteresse)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${shieldState.executionMode} • Diagnostic GetConfig / Widevine / SSAID",
+                            text = "${shieldState.executionMode} • ${shieldState.isolationScore}",
                             style = MaterialTheme.typography.bodySmall,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -161,7 +165,35 @@ fun IdentityShieldCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 3 Pillars Diagnostic Summary
+            // Primary 1-Click Maximum Isolation Fortress Button
+            Button(
+                onClick = onActivateMaxIsolation,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF10B981)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("activate_max_isolation_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Activer Isolation Maximum (8 Couches Anti-pistage)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Diagnostic Summary Box
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -177,27 +209,27 @@ fun IdentityShieldCard(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.Security,
+                            imageVector = Icons.Rounded.Fingerprint,
                             contentDescription = null,
                             tint = accentColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "MediaDrm / Widevine (${shieldState.widevineSecurityLevel})",
+                            text = "SSAID, GSF, BlockStore & Entropie Disque",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        text = if (shieldState.isShieldEnabled && shieldState.maskWidevineDrm) {
-                            "WebView DRM purgé (HAL = ${shieldState.user0WidevineIdPreview.take(10)})"
+                        text = if (shieldState.shieldedProfiles.isNotEmpty()) {
+                            "${shieldState.shieldedProfiles.size} profil(s) blindé(s)"
                         } else {
-                            shieldState.user0WidevineIdPreview
+                            "Disque: ${shieldState.currentDiskAvailableMb} Mo"
                         },
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = if (shieldState.isShieldEnabled && shieldState.maskWidevineDrm) {
+                        color = if (shieldState.shieldedProfiles.isNotEmpty()) {
                             SuccessGreen
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -219,13 +251,17 @@ fun IdentityShieldCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Android KeyStore & GSF ID",
+                            text = "Capteurs, Presse-papiers, Wi-Fi/BT Scan",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        text = "Cloisonné par UID + GSF purgé",
+                        text = if (shieldState.strictAppOpsSensorClipboardLock) {
+                            "20+ AppOps Verrouillés"
+                        } else {
+                            "Standard"
+                        },
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         color = SuccessGreen
@@ -239,38 +275,30 @@ fun IdentityShieldCard(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
+                            imageVector = Icons.Rounded.Security,
                             contentDescription = null,
                             tint = accentColor,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "SSAID (ANDROID_ID) & AdID",
+                            text = "Uptime Noyau & Widevine (${shieldState.widevineSecurityLevel})",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
-                        text = if (shieldState.shieldedProfiles.isNotEmpty()) {
-                            "${shieldState.shieldedProfiles.size} profil(s) régénéré(s)"
-                        } else {
-                            "User 0: ${shieldState.user0AndroidIdPreview}"
-                        },
+                        text = "Uptime ${shieldState.currentUptimeMinutes}m • DRM Purgé",
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = if (shieldState.shieldedProfiles.isNotEmpty()) {
-                            SuccessGreen
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Module Toggle Chips (Row 1)
+            // Module Toggle Chips (3 rows of 2)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -278,13 +306,31 @@ fun IdentityShieldCard(
                 FilterChip(
                     selected = shieldState.hardRotateAppSsaidOnApply,
                     onClick = { onToggleHardRotateSsaid(!shieldState.hardRotateAppSsaidOnApply) },
-                    label = { Text("Reset SSAID Apps (GetConfig)", fontSize = 10.sp) },
-                    modifier = Modifier.weight(1.3f)
+                    label = { Text("Reset SSAID Apps", fontSize = 10.sp) },
+                    modifier = Modifier.weight(1f)
                 )
                 FilterChip(
                     selected = shieldState.isolateKeyStoreAttestation,
                     onClick = { onToggleIsolateKeyStore(!shieldState.isolateKeyStoreAttestation) },
-                    label = { Text("Isoler GSF/KeyStore", fontSize = 10.sp) },
+                    label = { Text("Purger GSF/BlockStore", fontSize = 10.sp) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = shieldState.spoofDisplayAndDiskEntropy,
+                    onClick = { onToggleDisplayAndDiskEntropy(!shieldState.spoofDisplayAndDiskEntropy) },
+                    label = { Text("FontScale + Entropie Disque", fontSize = 10.sp) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = shieldState.strictAppOpsSensorClipboardLock,
+                    onClick = { onToggleStrictAppOps(!shieldState.strictAppOpsSensorClipboardLock) },
+                    label = { Text("Bloquer Capteurs/Clipboard", fontSize = 10.sp) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -309,7 +355,7 @@ fun IdentityShieldCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Action Buttons
+            // Secondary Action Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -330,7 +376,7 @@ fun IdentityShieldCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Régénérer SSAID & IDs", fontSize = 11.sp)
+                    Text("Régénérer Identités", fontSize = 11.sp)
                 }
 
                 OutlinedButton(
@@ -349,7 +395,7 @@ fun IdentityShieldCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Comparer U0/U10", fontSize = 11.sp)
+                    Text("Audit U0 vs U10", fontSize = 11.sp)
                 }
             }
 
@@ -370,9 +416,9 @@ fun IdentityShieldCard(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = if (showComparator) {
-                        "Masquer le rapport comparatif GetConfig (User 0 vs Autre Profil)"
+                        "Masquer l'audit des 8 couches d'isolation"
                     } else {
-                        "Voir pourquoi GetConfig affiche certaines valeurs identiques ou différentes"
+                        "Afficher l'audit des 8 couches d'isolation & Check-list"
                     },
                     fontSize = 11.sp
                 )
@@ -387,7 +433,7 @@ fun IdentityShieldCard(
                 ) {
                     if (shieldState.comparisonItems.isNotEmpty()) {
                         Text(
-                            text = "Comparaison en direct : User 0 vs Profil UID ${shieldState.comparedProfileId ?: 10}",
+                            text = "Audit en direct : Espace Personnel (U0) vs Profil UID ${shieldState.comparedProfileId ?: 10}",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -400,8 +446,8 @@ fun IdentityShieldCard(
                             }
                             val statusLabel = when (item.status) {
                                 IsolationStatus.DIFFERENT_ISOLATED -> "DIFFÉRENT (ISOLÉ)"
-                                IsolationStatus.MASKED_BLOCKED -> "DISSIMULÉ / BLOQUÉ"
-                                IsolationStatus.SHARED_HARDWARE -> "MATÉRIEL / KERNEL PARTAGÉ"
+                                IsolationStatus.MASKED_BLOCKED -> "VERROUILLÉ (APPOPS)"
+                                IsolationStatus.SHARED_HARDWARE -> "SIGNATURE APK / MATÉRIEL"
                             }
 
                             Surface(
@@ -472,7 +518,7 @@ fun IdentityShieldCard(
 
                     if (shieldState.shieldedProfiles.isNotEmpty()) {
                         Text(
-                            text = "Profils secondaires régénérés :",
+                            text = "Profils secondaires blindés :",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -484,13 +530,13 @@ fun IdentityShieldCard(
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
-                                        text = "Profil UID ${alias.profileId} • ${alias.rotatedPackagesCount} app(s) réinitialisée(s) • Modèle BT: ${alias.mockedDeviceName}",
+                                        text = "Profil UID ${alias.profileId} • ${alias.rotatedPackagesCount} app(s) • Scale ${alias.customFontScale} • Entropie +${alias.diskEntropyMegabytes} Mo",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = SuccessGreen
                                     )
                                     Text(
-                                        text = "ANDROID_ID: ${alias.mockedAndroidId} • AdID: ${alias.mockedAdvertisingId.take(13)}…",
+                                        text = "ANDROID_ID: ${alias.mockedAndroidId} • Modèle BT: ${alias.mockedDeviceName}",
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -517,9 +563,11 @@ fun IdentityShieldCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Pourquoi GetConfig affichait la même chose avant ?\n" +
-                                    "1) GetConfig met en cache son ANDROID_ID (SSAID) dès son 1er lancement. En activant 'Reset SSAID Apps (GetConfig)' puis 'Régénérer SSAID & IDs', CloneSpace désinstalle/réinstalle et purge GetConfig dans le profil secondaire : Android génère alors un tout nouvel ANDROID_ID 64-bits et un nouveau GSF ID.\n" +
-                                    "2) Les lignes Build.MODEL, CPU et l'ID matériel Widevine L1/L3 proviennent du noyau Linux et de la puce TEE partagés entre tous les profils d'un même téléphone : sans Root (Zygisk/LSPosed), ces constantes matérielles restent identiques.",
+                                text = "Check-list Isolation Maximum à 100 % :\n" +
+                                    "1) Cliquez sur 'Activer Isolation Maximum' avant d'ouvrir l'application cible (arrête aussi l'instance de User 0, change l'espace disque libre, le FontScale, le SSAID et le GSF/BlockStore).\n" +
+                                    "2) Changez de serveur VPN (nouvelle IP) + activez le Pont VPN.\n" +
+                                    "3) Activez la tuile développeur Samsung 'Sensors Off' (Capteurs désactivés) et redémarrez le téléphone si vous changez de compte sur une app bancaire/stricte.\n" +
+                                    "4) Pour changer aussi le Widevine ID sans Root : re-signez l'APK avec une clé personnalisée (APKTool M / MT Manager) avant de l'installer dans le profil secondaire.",
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

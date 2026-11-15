@@ -42,7 +42,8 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.android.mtp"
         )
 
-        // The ONLY 3 user-facing apps desired after profile creation: Play Store, Mes fichiers, Galerie
+        // The ONLY user-facing apps desired after profile creation:
+        // Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph
         private val DESIRED_STARTER_APPS = listOf(
             // 1. Google Play Store
             "com.android.vending",
@@ -58,8 +59,85 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.miui.gallery",
             "com.coloros.gallery3d",
             "com.oneplus.gallery",
-            "com.android.gallery3d"
+            "com.android.gallery3d",
+            // 4. Firefox (Standard, Beta, Nightly/Fenix, Focus/Klar)
+            "org.mozilla.firefox",
+            "org.mozilla.firefox_beta",
+            "org.mozilla.fenix",
+            "org.mozilla.focus",
+            "org.mozilla.klar",
+            // 5. Rips by Triumph (known package identifiers)
+            "com.triumph.rips",
+            "io.triumph.rips",
+            "app.triumph.rips",
+            "com.triumphlabs.rips",
+            "com.triumph.app",
+            "com.rips.triumph",
+            "com.rips.app",
+            "co.triumph.rips",
+            "gg.triumph.rips"
         )
+
+        /**
+         * Dynamically discovers the exact package names of "Rips by Triumph" and "Firefox"
+         * installed on the main profile (User 0) by checking both package names and app labels.
+         */
+        private suspend fun discoverFirefoxAndRipsPackagesFromUser0(): Set<String> {
+            val discovered = mutableSetOf<String>()
+
+            // 1. Check via User 0 third-party package list from shell
+            val user0ThirdPartyOut = ShellCommander.execute("pm list packages -3 --user 0 2>/dev/null")
+                .getOrNull().orEmpty()
+            for (line in user0ThirdPartyOut.lineSequence()) {
+                val pkg = line.trim().removePrefix("package:").trim()
+                if (pkg.isEmpty()) continue
+                val lowerPkg = pkg.lowercase()
+                if (lowerPkg.contains("firefox") ||
+                    lowerPkg.contains("mozilla") ||
+                    lowerPkg.contains("fenix") ||
+                    lowerPkg.contains("triumph") ||
+                    lowerPkg.contains("rips")
+                ) {
+                    discovered.add(pkg)
+                }
+            }
+
+            // 2. Check via Android PackageManager app labels in User 0 (catches apps even if package name differs from label)
+            try {
+                val appContext = Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication")
+                    .invoke(null) as? Context
+                val pm = appContext?.packageManager
+                if (pm != null) {
+                    val installedApps = pm.getInstalledApplications(0)
+                    for (appInfo in installedApps) {
+                        val pkg = appInfo.packageName ?: continue
+                        val lowerPkg = pkg.lowercase()
+                        val label = try {
+                            pm.getApplicationLabel(appInfo).toString().lowercase()
+                        } catch (_: Throwable) {
+                            ""
+                        }
+                        val isFirefox = lowerPkg.contains("firefox") ||
+                            lowerPkg.contains("mozilla") ||
+                            label.contains("firefox")
+                        val isRipsByTriumph = lowerPkg.contains("triumph") ||
+                            lowerPkg.contains("rips") ||
+                            label.contains("rips by triumph") ||
+                            label.contains("triumph") ||
+                            label == "rips" ||
+                            label.startsWith("rips ")
+                        if (isFirefox || isRipsByTriumph) {
+                            discovered.add(pkg)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Fallback to shell package matching already performed above
+            }
+
+            return discovered
+        }
 
         // Google bloatware & auto-provisioning packages that try to install/enable Google apps automatically
         private val GOOGLE_AUTO_INSTALL_AND_BLOAT_PACKAGES = listOf(
@@ -154,12 +232,14 @@ class ProfileRepositoryImpl : ProfileRepository {
          * Configures a newly created profile so that:
          * 1. Automatic Google suite installation (Gmail, YouTube, Chrome, Maps, Drive, Photos, Meet, Google Search, etc.)
          *    and other pre-installed bloatware launcher apps are disabled and uninstalled.
-         * 2. ONLY Google Play Store, Mes fichiers (My Files), and Galerie (Gallery) are kept and explicitly installed/enabled.
+         * 2. ONLY Google Play Store, Mes fichiers (My Files), Galerie (Gallery), Firefox, and Rips by Triumph
+         *    are kept and explicitly installed/enabled from User 0.
          */
         suspend fun configureMinimalStarterAppsForProfile(userId: Int) {
             if (userId == 0) return
 
-            val allowedSet = (ESSENTIAL_CORE_PACKAGES + DESIRED_STARTER_APPS + KNOWN_LAUNCHERS).toSet()
+            val dynamicUser0Targets = discoverFirefoxAndRipsPackagesFromUser0()
+            val allowedSet = (ESSENTIAL_CORE_PACKAGES + DESIRED_STARTER_APPS + dynamicUser0Targets + KNOWN_LAUNCHERS).toSet()
 
             // Gather all launcher-visible apps in the new profile + any pre-installed com.google.* bloatware
             val launcherPkgs = getLauncherVisiblePackagesInProfile(userId)
@@ -194,25 +274,20 @@ class ProfileRepositoryImpl : ProfileRepository {
                 cmds.add("pm disable-user --user $userId $pkg 2>/dev/null ; pm uninstall --user $userId $pkg 2>/dev/null || true")
             }
 
-            // Explicitly ensure ONLY Play Store, Mes fichiers, and Galerie (plus GMS/WebView) are installed and enabled in this profile
-            val packagesToEnsurePresent = listOf(
-                "com.google.android.gms",
-                "com.google.android.gsf",
-                "com.android.vending",
-                "com.sec.android.app.myfiles",
-                "com.google.android.documentsui",
-                "com.android.documentsui",
-                "com.mi.android.globalFileexplorer",
-                "com.coloros.filemanager",
-                "com.oneplus.filemanager",
-                "com.sec.android.gallery3d",
-                "com.miui.gallery",
-                "com.coloros.gallery3d",
-                "com.oneplus.gallery",
-                "com.android.gallery3d"
-            )
+            // Explicitly ensure ONLY Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph (plus GMS/WebView)
+            // are installed from User 0 and enabled in this profile
+            val packagesToEnsurePresent = (
+                listOf(
+                    "com.google.android.gms",
+                    "com.google.android.gsf"
+                ) + DESIRED_STARTER_APPS + dynamicUser0Targets
+            ).distinct()
+
             for (pkg in packagesToEnsurePresent) {
-                cmds.add("pm install-existing --user $userId $pkg 2>/dev/null ; pm enable --user $userId $pkg 2>/dev/null || true")
+                cmds.add(
+                    "(pm install-existing --user $userId $pkg 2>/dev/null || cmd package install-existing --user $userId $pkg 2>/dev/null) ; " +
+                        "pm enable --user $userId $pkg 2>/dev/null || true"
+                )
             }
 
             // Execute in batches to avoid command length limits

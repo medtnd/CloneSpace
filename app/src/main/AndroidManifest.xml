@@ -62,6 +62,19 @@
             android:taskAffinity="com.clonespace.app.recents"
             android:exported="true" />
 
+        <!-- In-Profile 1-Click Reset Activity (installed inside secondary profiles for instant reset without opening User 0) -->
+        <activity
+            android:name="com.clonespace.app.QuickResetProfileActivity"
+            android:label="Reset Profil (1-Clic)"
+            android:exported="true"
+            android:taskAffinity="com.clonespace.app.quickreset"
+            android:theme="@style/Theme.CloneSpace">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
     </application>
 
 </manifest>

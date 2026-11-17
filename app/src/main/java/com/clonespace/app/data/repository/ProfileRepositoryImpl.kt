@@ -21,7 +21,7 @@ class ProfileRepositoryImpl : ProfileRepository {
     )
 
     companion object {
-        // Core non-launcher system services required for Android & Google Play Store to operate
+        // Core non-launcher system services required for Android, WebView, Games & Google Play Store to operate without crashes
         private val ESSENTIAL_CORE_PACKAGES = setOf(
             "android",
             "com.android.systemui",
@@ -30,20 +30,25 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.google.android.gsf",
             "com.google.android.webview",
             "com.android.webview",
+            "com.google.android.trichromelibrary",
             "com.google.android.packageinstaller",
             "com.android.packageinstaller",
             "com.google.android.permissioncontroller",
             "com.android.permissioncontroller",
             "com.google.android.ext.services",
+            "com.google.android.ext.shared",
             "com.android.providers.downloads",
+            "com.android.providers.downloads.ui",
             "com.android.providers.media",
             "com.google.android.providers.media.module",
             "com.android.externalstorage",
-            "com.android.mtp"
+            "com.android.mtp",
+            "com.aistudio.clonespace.vqxkpl",
+            "com.clonespace.app"
         )
 
         // The ONLY user-facing apps desired after profile creation:
-        // Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph
+        // Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace (for in-profile 1-click Reset)
         private val DESIRED_STARTER_APPS = listOf(
             // 1. Google Play Store
             "com.android.vending",
@@ -75,14 +80,16 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.rips.triumph",
             "com.rips.app",
             "co.triumph.rips",
-            "gg.triumph.rips"
+            "gg.triumph.rips",
+            // 6. CloneSpace (provides the "Reset Profil à Neuf" launcher icon directly inside the secondary profile)
+            "com.aistudio.clonespace.vqxkpl"
         )
 
         /**
          * Dynamically discovers the exact package names of "Rips by Triumph" and "Firefox"
          * installed on the main profile (User 0) by checking both package names and app labels.
          */
-        private suspend fun discoverFirefoxAndRipsPackagesFromUser0(): Set<String> {
+        suspend fun discoverFirefoxAndRipsPackagesFromUser0(): Set<String> {
             val discovered = mutableSetOf<String>()
 
             // 1. Check via User 0 third-party package list from shell
@@ -179,8 +186,7 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.google.android.apps.translate",
             "com.google.android.apps.chromecast.app",
             "com.google.android.apps.subscriptions.red",
-            "com.google.android.apps.nbu.files",
-            "com.android.providers.downloads.ui"
+            "com.google.android.apps.nbu.files"
         )
 
         private val KNOWN_LAUNCHERS = listOf(
@@ -232,8 +238,9 @@ class ProfileRepositoryImpl : ProfileRepository {
          * Configures a newly created profile so that:
          * 1. Automatic Google suite installation (Gmail, YouTube, Chrome, Maps, Drive, Photos, Meet, Google Search, etc.)
          *    and other pre-installed bloatware launcher apps are disabled and uninstalled.
-         * 2. ONLY Google Play Store, Mes fichiers (My Files), Galerie (Gallery), Firefox, and Rips by Triumph
-         *    are kept and explicitly installed/enabled from User 0.
+         * 2. ONLY Google Play Store, Mes fichiers (My Files), Galerie (Gallery), Firefox, Rips by Triumph,
+         *    and CloneSpace (for in-profile 1-click Reset) are kept and explicitly installed/enabled from User 0.
+         * 3. WebView/Trichrome and anti-kill protections are applied so Rips by Triumph never closes by itself.
          */
         suspend fun configureMinimalStarterAppsForProfile(userId: Int) {
             if (userId == 0) return
@@ -259,13 +266,17 @@ class ProfileRepositoryImpl : ProfileRepository {
                         !pkg.startsWith("com.google.android.modulemetadata") &&
                         !pkg.startsWith("com.google.android.networkstack") &&
                         !pkg.startsWith("com.google.android.captiveportallogin") &&
-                        !pkg.startsWith("com.google.android. tethering")
+                        !pkg.startsWith("com.google.android.trichrome") &&
+                        !pkg.startsWith("com.google.android.webview") &&
+                        !pkg.startsWith("com.google.android.ext.")
                 }
                 .toSet()
 
             val cmds = mutableListOf<String>()
 
-            // Block Google Partner Setup / Auto-Restore / Play Auto-Install before they queue background downloads
+            // Disable Android 12+ Phantom Process Killer and set provisioning flags
+            cmds.add("device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true")
+            cmds.add("settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true")
             cmds.add("settings put --user $userId secure user_setup_complete 1")
             cmds.add("settings put --user $userId secure tv_user_setup_complete 1")
             cmds.add("settings put --user $userId global device_provisioned 1")
@@ -274,12 +285,16 @@ class ProfileRepositoryImpl : ProfileRepository {
                 cmds.add("pm disable-user --user $userId $pkg 2>/dev/null ; pm uninstall --user $userId $pkg 2>/dev/null || true")
             }
 
-            // Explicitly ensure ONLY Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph (plus GMS/WebView)
+            // Explicitly ensure Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, CloneSpace, and WebView/GMS
             // are installed from User 0 and enabled in this profile
             val packagesToEnsurePresent = (
                 listOf(
                     "com.google.android.gms",
-                    "com.google.android.gsf"
+                    "com.google.android.gsf",
+                    "com.google.android.webview",
+                    "com.android.webview",
+                    "com.google.android.trichromelibrary",
+                    "com.aistudio.clonespace.vqxkpl"
                 ) + DESIRED_STARTER_APPS + dynamicUser0Targets
             ).distinct()
 
@@ -290,8 +305,31 @@ class ProfileRepositoryImpl : ProfileRepository {
                 )
             }
 
+            // Stabilize Rips by Triumph, Firefox, and CloneSpace against background kills, Doze, and sensor crashes
+            val priorityPkgs = (
+                dynamicUser0Targets + listOf(
+                    "org.mozilla.firefox",
+                    "com.triumph.rips",
+                    "io.triumph.rips",
+                    "app.triumph.rips",
+                    "com.aistudio.clonespace.vqxkpl"
+                )
+            ).distinct()
+
+            for (pkg in priorityPkgs) {
+                cmds.add(
+                    "cmd deviceidle whitelist +$pkg 2>/dev/null || true ; " +
+                    "am set-standby-bucket --user $userId $pkg active 2>/dev/null || true ; " +
+                    "cmd activity set-inactive --user $userId $pkg false 2>/dev/null || true ; " +
+                    "cmd appops set --user $userId $pkg RUN_IN_BACKGROUND allow 2>/dev/null ; " +
+                    "cmd appops set --user $userId $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null ; " +
+                    "cmd appops set --user $userId $pkg WAKE_LOCK allow 2>/dev/null ; " +
+                    "cmd appops set --user $userId $pkg HIGH_SAMPLING_RATE_SENSORS allow 2>/dev/null || true"
+                )
+            }
+
             // Execute in batches to avoid command length limits
-            cmds.chunked(25).forEach { chunk ->
+            cmds.chunked(20).forEach { chunk ->
                 ShellCommander.execute(chunk.joinToString(" ; "))
             }
         }
@@ -383,14 +421,19 @@ class ProfileRepositoryImpl : ProfileRepository {
         val result = ShellCommander.execute("pm list users")
         return result.mapCatching { output ->
             val parsedList = parseProfiles(output)
-            // Ensure all running secondary/space profiles have user_setup_complete=1 and quiet-mode=false
-            // so their tasks are never hidden from Android's Recents / Multitasking manager
+            // Ensure all running secondary/space profiles have user_setup_complete=1, quiet-mode=false,
+            // WebView enabled (prevents Rips crashes), and CloneSpace installed (provides in-profile Reset icon)
             for (profile in parsedList) {
                 if (profile.id != 0 && profile.isRunning) {
                     ShellCommander.execute(
                         "cmd user set-quiet-mode --user ${profile.id} false ; " +
                             "settings put --user ${profile.id} secure user_setup_complete 1 ; " +
-                            "settings put --user ${profile.id} global device_provisioned 1"
+                            "settings put --user ${profile.id} global device_provisioned 1 ; " +
+                            "(pm install-existing --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null || " +
+                            "cmd package install-existing --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null) ; " +
+                            "pm enable --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null ; " +
+                            "pm install-existing --user ${profile.id} com.google.android.webview 2>/dev/null ; " +
+                            "pm enable --user ${profile.id} com.google.android.webview 2>/dev/null || true"
                     )
                 }
             }
@@ -429,7 +472,7 @@ class ProfileRepositoryImpl : ProfileRepository {
             )
 
             // 2. Remove all auto-installed Google bloatware & pre-populated system apps, keeping ONLY:
-            //    Play Store, Mes fichiers (My Files), and Galerie (Gallery).
+            //    Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace (in-profile Reset icon).
             configureMinimalStarterAppsForProfile(newUserId)
 
             // Refresh profiles
@@ -506,6 +549,16 @@ class ProfileRepositoryImpl : ProfileRepository {
         }
     }
 
+    /**
+     * Resets the secondary profile as a brand-new profile in ~2 seconds WITHOUT needing to manually
+     * delete and recreate the OS user container (so it can also be triggered directly from INSIDE
+     * the secondary profile without kicking the user out!):
+     * 1. Removes any non-starter apps and keeps ONLY Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph & CloneSpace.
+     * 2. Cycles `pm uninstall --user` + `pm install-existing --user` on Rips by Triumph & Firefox so Android
+     *    deletes their old `settings_ssaid.xml` entry and generates a 100% brand-new 64-bit ANDROID_ID (SSAID).
+     * 3. Runs `pm clear --user` on Play Store, GMS, GSF, Mes fichiers, Galerie, Firefox & Rips by Triumph.
+     * 4. Re-applies anti-kill & WebView protections so Rips by Triumph never closes by itself.
+     */
     override suspend fun resetProfileAsNew(userId: Int, context: Context?): Result<UserProfile> {
         if (userId == 0) {
             return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be reset."))
@@ -516,73 +569,92 @@ class ProfileRepositoryImpl : ProfileRepository {
         }
         val targetProfile = currentProfiles.find { it.id == userId }
         val profileName = targetProfile?.name?.takeIf { it.isNotBlank() } ?: "SecondarySpace"
-        // Standard Secondary User uses isManaged = false
         val isManaged = targetProfile?.type == com.clonespace.app.data.model.ProfileType.MANAGED_WORK
 
-        // Stage 1: Cleanly remove the existing profile (including all icons, Recents tasks, Google accounts, KeyStore & SSAID salt)
-        // and immediately recreate a fresh profile with the same name and starter apps
-        deleteProfile(userId)
-
-        val recreatedResult = createWorkspace(profileName, isManaged)
-        if (recreatedResult.isSuccess) {
-            val newProfile = recreatedResult.getOrThrow()
-            val newUid = newProfile.id
-
-            // Ensure all starter apps (Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph) have 100% clean data
-            val dynamicTargets = discoverFirefoxAndRipsPackagesFromUser0()
-            val starterPackagesToClear = (
-                listOf(
-                    "com.google.android.gms",
-                    "com.google.android.gsf",
-                    "com.android.vending"
-                ) + DESIRED_STARTER_APPS + dynamicTargets
-            ).distinct()
-
-            val clearCmds = starterPackagesToClear.map { pkg ->
-                "pm clear --user $newUid $pkg 2>/dev/null || true"
-            }
-            clearCmds.chunked(20).forEach { chunk ->
-                ShellCommander.execute(chunk.joinToString(" ; "))
-            }
-
-            val activeIds = _profilesFlow.value.map { it.id }.toSet()
-            purgeGhostLauncherIcons(context, activeIds)
-            return Result.success(newProfile)
-        }
-
-        // Stage 2 Fallback (if OEM blocked back-to-back user removal/creation): In-place factory reset of the profile
+        // Ensure the profile is running and unlocked
         ShellCommander.execute(
-            "am start-user -w $userId ; " +
-                "cmd user set-quiet-mode --user $userId false ; " +
+            "am start-user -w $userId 2>/dev/null ; " +
+                "cmd user set-quiet-mode --user $userId false 2>/dev/null ; " +
                 "settings put --user $userId secure user_setup_complete 1 ; " +
                 "settings put --user $userId global device_provisioned 1"
         )
+
+        // 1. Strip any bloatware/extra apps and ensure Play Store, Mes fichiers, Galerie, Firefox, Rips & CloneSpace are present
         configureMinimalStarterAppsForProfile(userId)
 
-        val allRemainingPkgsOut = ShellCommander.execute("pm list packages --user $userId 2>/dev/null")
-            .getOrNull().orEmpty()
-        val remainingPkgs = allRemainingPkgsOut.lineSequence()
-            .map { it.trim().removePrefix("package:").trim() }
-            .filter {
-                it.isNotEmpty() &&
-                    it != "android" &&
-                    it != "com.android.systemui" &&
-                    it != "com.android.settings"
-            }
-            .toList()
+        // 2. Hard-rotate SSAID (uninstall + install-existing) & clear data on Rips by Triumph and Firefox
+        val dynamicTargets = discoverFirefoxAndRipsPackagesFromUser0()
+        val appsToHardCycleSsaid = (
+            dynamicTargets + listOf(
+                "org.mozilla.firefox",
+                "org.mozilla.firefox_beta",
+                "org.mozilla.fenix",
+                "com.triumph.rips",
+                "io.triumph.rips",
+                "app.triumph.rips",
+                "com.triumphlabs.rips",
+                "com.triumph.app",
+                "com.rips.triumph",
+                "com.rips.app"
+            )
+        ).distinct()
 
-        val wipeCmds = remainingPkgs.map { pkg ->
-            "pm clear --user $userId $pkg 2>/dev/null || true"
+        val cycleCmds = mutableListOf<String>()
+        for (pkg in appsToHardCycleSsaid) {
+            cycleCmds.add(
+                "am force-stop --user $userId $pkg 2>/dev/null ; " +
+                "pm clear --user $userId $pkg 2>/dev/null ; " +
+                "(pm uninstall --user $userId $pkg 2>/dev/null && " +
+                "(pm install-existing --user $userId $pkg 2>/dev/null || cmd package install-existing --user $userId $pkg 2>/dev/null)) ; " +
+                "pm enable --user $userId $pkg 2>/dev/null ; " +
+                "cmd deviceidle whitelist +$pkg 2>/dev/null ; " +
+                "am set-standby-bucket --user $userId $pkg active 2>/dev/null ; " +
+                "cmd appops set --user $userId $pkg RUN_IN_BACKGROUND allow 2>/dev/null ; " +
+                "cmd appops set --user $userId $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null ; " +
+                "cmd appops set --user $userId $pkg HIGH_SAMPLING_RATE_SENSORS allow 2>/dev/null ; " +
+                "cmd appops set --user $userId $pkg WAKE_LOCK allow 2>/dev/null || true"
+            )
         }
-        wipeCmds.chunked(20).forEach { chunk ->
+        cycleCmds.chunked(10).forEach { chunk ->
             ShellCommander.execute(chunk.joinToString(" ; "))
         }
 
-        refreshProfiles()
-        val activeIds = _profilesFlow.value.map { it.id }.toSet()
-        purgeGhostLauncherIcons(context, activeIds)
+        // 3. Wipe Play Store, GMS, GSF, Mes fichiers, and Galerie data (never clear CloneSpace itself so in-profile Reset UI stays alive!)
+        val packagesToClear = (
+            listOf(
+                "com.google.android.gms",
+                "com.google.android.gsf",
+                "com.android.vending",
+                "com.sec.android.app.myfiles",
+                "com.google.android.documentsui",
+                "com.android.documentsui",
+                "com.sec.android.gallery3d",
+                "com.miui.gallery",
+                "com.coloros.gallery3d",
+                "com.oneplus.gallery",
+                "com.android.gallery3d"
+            ) + dynamicTargets
+        ).filter {
+            !it.startsWith("com.aistudio.clonespace") && it != "com.clonespace.app"
+        }.distinct()
 
-        val fallbackProfile = _profilesFlow.value.find { it.id == userId }
+        val clearCmds = packagesToClear.map { pkg ->
+            "pm clear --user $userId $pkg 2>/dev/null || true"
+        }
+        clearCmds.chunked(15).forEach { chunk ->
+            ShellCommander.execute(chunk.joinToString(" ; "))
+        }
+
+        // 4. Re-ensure WebView & Trichrome are enabled after clearing
+        ShellCommander.execute(
+            "pm install-existing --user $userId com.google.android.webview 2>/dev/null ; " +
+                "pm enable --user $userId com.google.android.webview 2>/dev/null ; " +
+                "pm install-existing --user $userId com.google.android.trichromelibrary 2>/dev/null ; " +
+                "pm enable --user $userId com.google.android.trichromelibrary 2>/dev/null || true"
+        )
+
+        refreshProfiles()
+        val updatedProfile = _profilesFlow.value.find { it.id == userId }
             ?: targetProfile
             ?: UserProfile(
                 id = userId,
@@ -591,7 +663,7 @@ class ProfileRepositoryImpl : ProfileRepository {
                 type = if (isManaged) com.clonespace.app.data.model.ProfileType.MANAGED_WORK else com.clonespace.app.data.model.ProfileType.SECONDARY,
                 isRunning = true
             )
-        return Result.success(fallbackProfile)
+        return Result.success(updatedProfile)
     }
 
     private fun parseProfiles(output: String): List<UserProfile> {

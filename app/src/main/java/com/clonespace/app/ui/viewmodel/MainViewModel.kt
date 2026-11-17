@@ -173,6 +173,7 @@ class MainViewModel : ViewModel() {
     fun refreshProfilesAndApps(context: Context) {
         viewModelScope.launch {
             _isLoading.value = true
+            com.clonespace.app.data.service.CrossProfileResetBridge.startBridgeServerIfOwner(context.applicationContext)
             PersonalVpnBridgeManager.refreshVpnStatus(context)
             DeviceIdentityShieldManager.inspectLocalIdentity(context)
             getProfilesUseCase().onSuccess { profs ->
@@ -180,13 +181,12 @@ class MainViewModel : ViewModel() {
                 if (vpnState.value.isBridgeEnabled) {
                     PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profs)
                 }
-                if (identityShieldState.value.isShieldEnabled) {
-                    DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profs)
-                } else {
-                    DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profs)
-                }
+                // Do NOT call applyShieldToAllSecondaryProfiles on passive refresh so running games like Rips by Triumph are never interrupted
+                DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profs)
             }.onFailure { err ->
-                _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+                if (!com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
+                    _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+                }
             }
             _isLoading.value = false
         }
@@ -216,7 +216,11 @@ class MainViewModel : ViewModel() {
     fun toggleIdentityShield(context: Context, enable: Boolean) {
         viewModelScope.launch {
             if (enable) {
-                DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profiles.value)
+                DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(
+                    context = context,
+                    profiles = profiles.value,
+                    hardResetApps = false
+                )
                     .onSuccess { state ->
                         _snackbarMessage.value = state.statusMessage
                     }
@@ -237,7 +241,11 @@ class MainViewModel : ViewModel() {
 
     fun rotateAllProfileIdentities(context: Context) {
         viewModelScope.launch {
-            DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(context, profiles.value)
+            DeviceIdentityShieldManager.applyShieldToAllSecondaryProfiles(
+                context = context,
+                profiles = profiles.value,
+                hardResetApps = true
+            )
                 .onSuccess { state ->
                     _snackbarMessage.value = state.statusMessage
                 }
@@ -263,7 +271,11 @@ class MainViewModel : ViewModel() {
 
     fun activateMaxIsolation(context: Context) {
         viewModelScope.launch {
-            DeviceIdentityShieldManager.activateMaxIsolationFortress(context, profiles.value)
+            DeviceIdentityShieldManager.activateMaxIsolationFortress(
+                context = context,
+                profiles = profiles.value,
+                hardResetApps = false
+            )
                 .onSuccess { state ->
                     _snackbarMessage.value = state.statusMessage
                 }
@@ -457,6 +469,20 @@ class MainViewModel : ViewModel() {
             _isLoading.value = true
             _snackbarMessage.value = "Réinitialisation complète du profil à neuf en cours..."
 
+            if (com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile() &&
+                !ShizukuManager.isAuthorized()
+            ) {
+                com.clonespace.app.data.service.CrossProfileResetBridge.triggerResetFromAnyProfile(context, userId)
+                    .onSuccess { msg ->
+                        _snackbarMessage.value = msg
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur réinitialisation : ${err.message}"
+                    }
+                _isLoading.value = false
+                return@launch
+            }
+
             val currentSecondary = profiles.value.filter { !it.isOwner }
             val targetUid = userId?.takeIf { it != 0 }
                 ?: currentSecondary.firstOrNull {
@@ -473,8 +499,12 @@ class MainViewModel : ViewModel() {
 
             result.onSuccess { newProfile ->
                 val updatedProfiles = profiles.value
-                // Automatically apply Maximum Isolation Fortress (brand-new ANDROID_ID, SSAIDs, FontScale, Disk Entropy, GSF purge)
-                DeviceIdentityShieldManager.activateMaxIsolationFortress(context, updatedProfiles)
+                // Apply Maximum Isolation Fortress (brand-new ANDROID_ID, Advertising ID, FontScale, Disk Entropy)
+                DeviceIdentityShieldManager.activateMaxIsolationFortress(
+                    context = context,
+                    profiles = updatedProfiles,
+                    hardResetApps = false
+                )
                 // Refresh and apply Direct VPN coverage without tunnel
                 PersonalVpnBridgeManager.refreshVpnStatus(context)
                 if (vpnState.value.isBridgeEnabled) {

@@ -98,11 +98,72 @@ fun DashboardScreen(
     }
     val activeProfilesCount = profiles.count { it.isRunning }
 
+    val currentUserId = com.clonespace.app.data.service.CrossProfileResetBridge.currentAndroidUserId()
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Direct 1-Click Reset Banner (works both inside Secondary Profile and from Main Profile)
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .border(1.5.dp, Color(0xFF06B6D4).copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
+                color = Color(0xFF06B6D4).copy(alpha = 0.12f)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = if (currentUserId != 0) {
+                            "Profil Secondaire Actif (UID $currentUserId)"
+                        } else {
+                            "Réinitialisation Rapide (Dans le Profil & Principal)"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Remet Rips by Triumph, Firefox et Play Store à zéro + génère un nouvel ANDROID_ID / SSAID sans quitter le profil (l'icône 'Reset Profil (1-Clic)' est aussi installée directement dans votre profil secondaire).",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onResetSecondaryProfileAsNew,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF06B6D4)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("top_reset_secondary_profile_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (currentUserId != 0) {
+                                "Réinitialiser CE Profil à Neuf Maintenant (1-Clic)"
+                            } else {
+                                "Réinitialiser Standard Secondary User à Neuf (1-Clic)"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+
         // Startup WhatsApp Community Banner
         item {
             WhatsAppStartupBanner(

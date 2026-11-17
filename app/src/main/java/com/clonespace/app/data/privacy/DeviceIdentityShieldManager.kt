@@ -213,18 +213,19 @@ object DeviceIdentityShieldManager {
      */
     suspend fun activateMaxIsolationFortress(
         context: Context,
-        profiles: List<UserProfile>
+        profiles: List<UserProfile>,
+        hardResetApps: Boolean = false
     ): Result<IdentityShieldState> = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(
             maxIsolationMode = true,
             maskWidevineDrm = true,
             isolateKeyStoreAttestation = true,
             concealAdbAndDevMode = true,
-            hardRotateAppSsaidOnApply = true,
+            hardRotateAppSsaidOnApply = hardResetApps,
             spoofDisplayAndDiskEntropy = true,
             strictAppOpsSensorClipboardLock = true
         )
-        applyShieldToAllSecondaryProfiles(context, profiles)
+        applyShieldToAllSecondaryProfiles(context, profiles, hardResetApps)
     }
 
     /**
@@ -399,7 +400,8 @@ object DeviceIdentityShieldManager {
      */
     suspend fun applyShieldToAllSecondaryProfiles(
         context: Context,
-        profiles: List<UserProfile>
+        profiles: List<UserProfile>,
+        hardResetApps: Boolean = false
     ): Result<IdentityShieldState> = withContext(Dispatchers.IO) {
         runCatching {
             inspectLocalIdentity(context)
@@ -419,7 +421,7 @@ object DeviceIdentityShieldManager {
                 val alias = applyShieldToSingleProfileInternal(
                     profileId = profile.id,
                     profileIndex = index,
-                    hardResetClonedApps = _state.value.hardRotateAppSsaidOnApply
+                    hardResetClonedApps = hardResetApps
                 )
                 updatedMap[profile.id] = alias
             }
@@ -427,7 +429,7 @@ object DeviceIdentityShieldManager {
             val next = _state.value.copy(
                 isShieldEnabled = true,
                 shieldedProfiles = updatedMap,
-                statusMessage = "Isolation Maximum appliquée sur ${secondaryProfiles.size} profil(s) (${secondaryProfiles.joinToString { "U${it.id}" }}) : SSAID, GSF/BlockStore, 20+ AppOps, FontScale & Entropie Disque actifs."
+                statusMessage = "Isolation Maximum appliquée sur ${secondaryProfiles.size} profil(s) (${secondaryProfiles.joinToString { "U${it.id}" }}) : SSAID, GSF/BlockStore, AppOps sans crash, FontScale & Entropie Disque actifs."
             )
             _state.value = next
             verifyCrossProfileFingerprint(context, profiles, secondaryProfiles.first().id)
@@ -548,7 +550,13 @@ object DeviceIdentityShieldManager {
                 )
             }
 
-            // 4. Enumerate third-party apps in the secondary profile to apply 20+ strict AppOps, SSAID rotation & cache purge
+            // 4. Disable Android 12+ Phantom Process Killer & stabilize game/WebView execution so Rips by Triumph never closes by itself
+            ShellCommander.execute(
+                "device_config put activity_manager max_phantom_processes 2147483647 2>/dev/null || true ; " +
+                "settings put global settings_enable_monitor_phantom_procs false 2>/dev/null || true"
+            )
+
+            // 5. Enumerate third-party apps in the secondary profile to apply non-crashing ('ignore') AppOps & optional SSAID rotation
             val pkgOut = ShellCommander.execute("pm list packages -3 --user $profileId").getOrNull().orEmpty()
             val thirdPartyPackages = pkgOut
                 .lineSequence()
@@ -565,39 +573,49 @@ object DeviceIdentityShieldManager {
 
             for (pkg in thirdPartyPackages) {
                 rotatedCount++
-                //Also stop any running instance of the same app in User 0 so both profiles never report simultaneously
+                // Stop any running instance of the same app in User 0 so both profiles never report simultaneously
                 ShellCommander.execute("am force-stop --user 0 $pkg 2>/dev/null || true")
 
                 if (hardResetClonedApps) {
                     ShellCommander.execute(
                         "am force-stop --user $profileId $pkg 2>/dev/null ; " +
                         "pm clear --user $profileId $pkg 2>/dev/null ; " +
-                        "pm uninstall --user $profileId $pkg 2>/dev/null && " +
-                        "cmd package install-existing --user $profileId $pkg 2>/dev/null || " +
-                        "pm install-existing --user $profileId $pkg 2>/dev/null"
+                        "(pm uninstall --user $profileId $pkg 2>/dev/null && " +
+                        "(cmd package install-existing --user $profileId $pkg 2>/dev/null || " +
+                        "pm install-existing --user $profileId $pkg 2>/dev/null)) ; " +
+                        "pm enable --user $profileId $pkg 2>/dev/null || true"
                     )
-                } else {
-                    ShellCommander.execute("am force-stop --user $profileId $pkg 2>/dev/null || true")
                 }
 
-                // Deny hardware identifier, cross-app package visibility, phone state & Wi-Fi/BT MAC scanning
+                // Prevent Android Doze / App Standby / Phantom killer from closing Rips by Triumph or Firefox in secondary profile
                 ShellCommander.execute(
-                    "cmd appops set --user $profileId $pkg READ_DEVICE_IDENTIFIERS deny 2>/dev/null ; " +
+                    "cmd deviceidle whitelist +$pkg 2>/dev/null || true ; " +
+                    "am set-standby-bucket --user $profileId $pkg active 2>/dev/null || true ; " +
+                    "cmd activity set-inactive --user $profileId $pkg false 2>/dev/null || true ; " +
+                    "cmd appops set --user $profileId $pkg RUN_IN_BACKGROUND allow 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg WAKE_LOCK allow 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg HIGH_SAMPLING_RATE_SENSORS allow 2>/dev/null || true"
+                )
+
+                // IMPORTANT: Use 'ignore' (MODE_IGNORED) instead of 'deny' (MODE_ERRORED) so Android returns
+                // empty/masked data silently WITHOUT throwing a fatal SecurityException that closes Rips by Triumph!
+                ShellCommander.execute(
+                    "cmd appops set --user $profileId $pkg READ_DEVICE_IDENTIFIERS ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg GET_USAGE_STATS ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg READ_PHONE_STATE ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg READ_PHONE_NUMBERS ignore 2>/dev/null ; " +
-                    "cmd appops set --user $profileId $pkg QUERY_ALL_PACKAGES deny 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg QUERY_ALL_PACKAGES ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg GET_ACCOUNTS ignore 2>/dev/null || true"
                 )
 
-                // Strict Sensor, Clipboard, and Passive Location / Wi-Fi / Bluetooth Scan Lockdown
+                // Silent Clipboard & Wi-Fi / Bluetooth Scan masking ('ignore' prevents crashes)
                 if (currentState.strictAppOpsSensorClipboardLock) {
                     ShellCommander.execute(
-                        "cmd appops set --user $profileId $pkg READ_CLIPBOARD deny 2>/dev/null ; " +
+                        "cmd appops set --user $profileId $pkg READ_CLIPBOARD ignore 2>/dev/null ; " +
                         "cmd appops set --user $profileId $pkg WIFI_SCAN ignore 2>/dev/null ; " +
                         "cmd appops set --user $profileId $pkg BLUETOOTH_SCAN ignore 2>/dev/null ; " +
                         "cmd appops set --user $profileId $pkg NEARBY_WIFI_DEVICES ignore 2>/dev/null ; " +
-                        "cmd appops set --user $profileId $pkg HIGH_SAMPLING_RATE_SENSORS deny 2>/dev/null ; " +
                         "cmd appops set --user $profileId $pkg BODY_SENSORS ignore 2>/dev/null ; " +
                         "cmd appops set --user $profileId $pkg ACTIVITY_RECOGNITION ignore 2>/dev/null || true"
                     )
@@ -605,21 +623,22 @@ object DeviceIdentityShieldManager {
 
                 if (currentState.maskWidevineDrm) {
                     ShellCommander.execute(
-                        "cmd appops set --user $profileId $pkg PROJECT_MEDIA deny 2>/dev/null || true"
+                        "cmd appops set --user $profileId $pkg PROJECT_MEDIA ignore 2>/dev/null || true"
                     )
                 }
             }
 
-            // 5. KeyStore, GSF ID & Google Block Store isolation: clear GSF, GMS, and disable cross-profile backup in secondary profile
+            // 6. KeyStore, GSF ID & Google Block Store isolation:
+            // Only clear GMS/GSF/WebView when hardResetClonedApps is true so we never kill an active WebView/GMS session mid-game!
             if (currentState.isolateKeyStoreAttestation) {
-                ShellCommander.execute(
-                    "bmgr --user $profileId enable false 2>/dev/null || true ; " +
-                    "pm clear --user $profileId com.google.android.gsf 2>/dev/null || true ; " +
-                    "pm clear --user $profileId com.google.android.gms 2>/dev/null || " +
-                    "am force-stop --user $profileId com.google.android.gms 2>/dev/null || true"
-                )
+                ShellCommander.execute("bmgr --user $profileId enable false 2>/dev/null || true")
+                if (hardResetClonedApps) {
+                    ShellCommander.execute(
+                        "pm clear --user $profileId com.google.android.gsf 2>/dev/null || true ; " +
+                        "pm clear --user $profileId com.google.android.gms 2>/dev/null || true"
+                    )
+                }
                 if (isRoot) {
-                    // Rewrite every SSAID value in /data/system/users/<profileId>/settings_ssaid.xml with fresh random 16-hex IDs
                     ShellCommander.execute(
                         "if [ -f /data/system/users/$profileId/settings_ssaid.xml ]; then " +
                         "sed -i -E \"s/value=\\\"[0-9a-fA-F]{16}\\\"/value=\\\"$randomHex16\\\"/g\" /data/system/users/$profileId/settings_ssaid.xml ; " +
@@ -629,23 +648,13 @@ object DeviceIdentityShieldManager {
                 }
             }
 
-            // 6. MediaDrm / Widevine concealment in secondary profile
-            if (currentState.maskWidevineDrm) {
-                if (isRoot) {
-                    // Wipe persistent per-origin WebView/Chromium MediaDrm licenses & origin IDs in secondary profile
-                    ShellCommander.execute(
-                        "rm -rf /data/user/$profileId/*/app_webview/Default/MediaDrm* " +
-                        "/data/user/$profileId/*/app_webview/Default/Local\\ Storage/* " +
-                        "/data/vendor/mediadrm/IDM1013/L3/sessions/* 2>/dev/null || true"
-                    )
-                } else {
-                    // Without Root (ADB UID 2000): clear WebView provider cache for the secondary profile
-                    ShellCommander.execute(
-                        "pm clear --user $profileId com.google.android.webview 2>/dev/null || true ; " +
-                        "pm clear --user $profileId com.android.webview 2>/dev/null || true"
-                    )
-                }
-            }
+            // 7. Ensure WebView providers remain enabled in the secondary profile so Rips by Triumph & login sheets never crash
+            ShellCommander.execute(
+                "pm install-existing --user $profileId com.google.android.webview 2>/dev/null ; " +
+                "pm enable --user $profileId com.google.android.webview 2>/dev/null ; " +
+                "pm install-existing --user $profileId com.google.android.trichromelibrary 2>/dev/null ; " +
+                "pm enable --user $profileId com.google.android.trichromelibrary 2>/dev/null || true"
+            )
         }
 
         return ProfileIdentityAlias(

@@ -105,7 +105,7 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Direct 1-Click Reset Banner (works both inside Secondary Profile and from Main Profile)
+        // Direct 1-Click Full Phone Renewal Banner (works both inside Secondary Profile and from Main Profile)
         item {
             Surface(
                 modifier = Modifier
@@ -117,16 +117,16 @@ fun DashboardScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = if (currentUserId != 0) {
-                            "Profil Secondaire Actif (UID $currentUserId)"
+                            "Profil Secondaire Actif (UID $currentUserId) • Nouveau Téléphone 1-Clic"
                         } else {
-                            "Réinitialisation Rapide (Dans le Profil & Principal)"
+                            "Renouveler en Nouveau Téléphone Complet (1-Clic)"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Remet Rips by Triumph, Firefox et Play Store à zéro + génère un nouvel ANDROID_ID / SSAID sans quitter le profil (l'icône 'Reset Profil (1-Clic)' est aussi installée directement dans votre profil secondaire).",
+                        text = "Détruit intégralement l'ancien utilisateur Android (pm remove-user) et recrée un nouvel utilisateur vierge (nouvel UID, nouvelle clé maîtresse userkey ANDROID_ID / SSAID, nouveau KeyStore matériel, stockage isolé vierge et 15 paramètres système aléatoires) avec basculement automatique.",
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -151,9 +151,9 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (currentUserId != 0) {
-                                "Réinitialiser CE Profil à Neuf Maintenant (1-Clic)"
+                                "Renouveler CE Profil comme un Nouveau Téléphone (1-Clic)"
                             } else {
-                                "Réinitialiser Standard Secondary User à Neuf (1-Clic)"
+                                "Renouveler le Profil comme un Nouveau Téléphone (1-Clic)"
                             },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,

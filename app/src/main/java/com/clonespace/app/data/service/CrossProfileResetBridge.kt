@@ -75,18 +75,37 @@ object CrossProfileResetBridge {
 
     private suspend fun handleClient(appContext: Context, socket: Socket) {
         try {
-            socket.soTimeout = 60000
+            socket.soTimeout = 90000
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
             val writer = PrintWriter(socket.getOutputStream(), true)
 
             val line = reader.readLine()?.trim().orEmpty()
-            if (line.startsWith("RESET:")) {
+            if (line.startsWith("RESET_FROM_SECONDARY:")) {
+                val requestedUid = line.substringAfter("RESET_FROM_SECONDARY:").trim().toIntOrNull()
+                writer.println(
+                    "OK:Destruction complète du profil actuel (UID ${requestedUid ?: "Secondaire"}) et création d'un NOUVEAU TÉLÉPHONE (nouvel UID, nouveau userkey ANDROID_ID/SSAID, nouveau KeyStore & stockage vierge)... Basculement automatique vers le nouveau profil dans quelques secondes !"
+                )
+                writer.flush()
+                // Launch full destruction + brand-new user creation + auto-switch in User 0's persistent scope
+                scope.launch {
+                    kotlinx.coroutines.delay(600)
+                    executeFullPhoneRenewal(
+                        context = appContext,
+                        requestedUserId = requestedUid,
+                        autoSwitchToNewUser = true
+                    )
+                }
+            } else if (line.startsWith("RESET:")) {
                 val requestedUid = line.substringAfter("RESET:").trim().toIntOrNull()
-                val res = executeDirectReset(appContext, requestedUid)
+                val res = executeFullPhoneRenewal(
+                    context = appContext,
+                    requestedUserId = requestedUid,
+                    autoSwitchToNewUser = false
+                )
                 res.onSuccess { msg ->
                     writer.println("OK:$msg")
                 }.onFailure { err ->
-                    writer.println("ERR:${err.message ?: "Erreur lors de la réinitialisation"}")
+                    writer.println("ERR:${err.message ?: "Erreur lors du renouvellement du profil"}")
                 }
             } else {
                 writer.println("ERR:Commande inconnue")
@@ -101,23 +120,32 @@ object CrossProfileResetBridge {
     }
 
     /**
-     * Executes the reset either directly (if Shizuku is authorized in this user)
-     * or via the 127.0.0.1:10819 loopback bridge to User 0.
+     * Executes full "New Phone" profile renewal (destroys old OS user via `pm remove-user` and creates
+     * a brand-new OS user via `pm create-user` with a new `userId` and new `userkey` SSAID).
+     * When called from inside the secondary profile, routes via 127.0.0.1:10819 to User 0 and
+     * automatically switches the screen into the newly created profile once ready.
      */
     suspend fun triggerResetFromAnyProfile(
         context: Context,
         explicitTargetUserId: Int? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val myUserId = currentAndroidUserId()
+        val fromSecondary = myUserId != 0
         val targetUid = explicitTargetUserId?.takeIf { it != 0 }
-            ?: if (myUserId != 0) myUserId else null
+            ?: if (fromSecondary) myUserId else null
 
-        // 1. If we are in User 0 or Shizuku is directly authorized in this process, run directly
-        if (ShizukuManager.isAuthorized()) {
-            return@withContext executeDirectReset(context, targetUid)
+        // 1. If we are in User 0 and Shizuku is authorized, run directly
+        if (!fromSecondary && ShizukuManager.isAuthorized()) {
+            return@withContext executeFullPhoneRenewal(
+                context = context,
+                requestedUserId = targetUid,
+                autoSwitchToNewUser = false
+            )
         }
 
-        // 2. Otherwise, send the request over 127.0.0.1:10819 to User 0's CloneSpace process
+        // 2. If we are inside the secondary profile, send RESET_FROM_SECONDARY over 127.0.0.1:10819 to User 0
+        //    so User 0 can destroy this secondary user (pm remove-user), create a brand-new OS user (pm create-user),
+        //    and switch the screen directly into the new user!
         return@withContext try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), BRIDGE_PORT), 5000)
@@ -125,7 +153,11 @@ object CrossProfileResetBridge {
                 val writer = PrintWriter(socket.getOutputStream(), true)
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
 
-                writer.println("RESET:${targetUid ?: 10}")
+                if (fromSecondary) {
+                    writer.println("RESET_FROM_SECONDARY:${targetUid ?: myUserId}")
+                } else {
+                    writer.println("RESET:${targetUid ?: 10}")
+                }
                 val response = reader.readLine().orEmpty()
                 if (response.startsWith("OK:")) {
                     Result.success(response.removePrefix("OK:"))
@@ -140,17 +172,26 @@ object CrossProfileResetBridge {
                 }
             }
         } catch (e: Throwable) {
+            // Fallback if Shizuku happens to be authorized directly in this process
+            if (ShizukuManager.isAuthorized()) {
+                return@withContext executeFullPhoneRenewal(
+                    context = context,
+                    requestedUserId = targetUid,
+                    autoSwitchToNewUser = fromSecondary
+                )
+            }
             Result.failure(
                 IllegalStateException(
-                    "Ouvrez une fois CloneSpace dans le profil principal (avec Shizuku actif) pour activer le pont de réinitialisation en arrière-plan (${e.message})."
+                    "Ouvrez une fois CloneSpace dans le profil principal (avec Shizuku actif) pour activer le pont de renouvellement en arrière-plan (${e.message})."
                 )
             )
         }
     }
 
-    private suspend fun executeDirectReset(
+    suspend fun executeFullPhoneRenewal(
         context: Context,
-        requestedUserId: Int?
+        requestedUserId: Int?,
+        autoSwitchToNewUser: Boolean = false
     ): Result<String> {
         return runCatching {
             val repo = ProfileRepositoryImpl()
@@ -163,15 +204,16 @@ object CrossProfileResetBridge {
                 }?.id
                 ?: secondaryProfiles.firstOrNull()?.id
 
-            val resetProfile = if (targetUid != null) {
+            val newProfile = if (targetUid != null) {
                 repo.resetProfileAsNew(targetUid, context).getOrThrow()
             } else {
-                repo.createWorkspace("SecondarySpace", false).getOrThrow()
+                val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
+                repo.createWorkspace("NewPhone-$randomSuffix", false).getOrThrow()
             }
 
             val refreshedProfiles = repo.refreshProfiles().getOrDefault(emptyList())
-            // Rotate profile identity (ANDROID_ID, Advertising ID, Bluetooth/Device name, FontScale, Disk Entropy)
-            // without re-running destructive uninstall a second time since resetProfileAsNew just cycled SSAIDs
+            // Apply full 15-vector New Phone Identity Shield (brand-new ANDROID_ID, GAID, Device/BT Name,
+            // Settings Hash, FontScale, Dual StatFs Disk Entropy, purged /data/local/tmp & Clipboard)
             DeviceIdentityShieldManager.activateMaxIsolationFortress(
                 context = context,
                 profiles = refreshedProfiles,
@@ -182,7 +224,14 @@ object CrossProfileResetBridge {
                 PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, refreshedProfiles)
             }
 
-            "Profil '${resetProfile.name}' (UID ${resetProfile.id}) réinitialisé à neuf : Rips by Triumph, Firefox & Play Store remis à zéro + nouvel ANDROID_ID / SSAID !"
+            if (autoSwitchToNewUser && newProfile.id != 0) {
+                com.clonespace.app.data.shizuku.ShellCommander.execute(
+                    "am start-user -w ${newProfile.id} 2>/dev/null ; am switch-user ${newProfile.id} 2>/dev/null || true"
+                )
+            }
+
+            val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
+            "Nouveau Téléphone '${newProfile.name}' créé (Nouvel UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore 100% vierges) !"
         }
     }
 }

@@ -73,21 +73,21 @@ class QuickResetProfileActivity : ComponentActivity() {
                 var isResetting by remember { mutableStateOf(true) }
                 var isSuccess by remember { mutableStateOf(false) }
                 var statusText by remember {
-                    mutableStateOf("Réinitialisation à neuf du profil (UID $currentUid) en cours...\nRemise à zéro de Rips by Triumph, Firefox, Play Store et régénération de l'ANDROID_ID / SSAID.")
+                    mutableStateOf("Destruction du profil actuel (UID $currentUid) et création d'un NOUVEAU TÉLÉPHONE complet en cours...\nNouveau userId, nouveau userkey ANDROID_ID / SSAID, nouveau KeyStore & stockage 100% vierge.")
                 }
 
                 fun runReset() {
                     scope.launch {
                         isResetting = true
                         statusText =
-                            "Réinitialisation à neuf du profil en cours...\nPurge des données Rips, Firefox, Play Store & régénération ANDROID_ID..."
+                            "Renouvellement complet en Nouveau Téléphone en cours...\nSuppression de l'ancien profil et création d'un nouvel utilisateur Android vierge avec basculement automatique..."
                         val result = CrossProfileResetBridge.triggerResetFromAnyProfile(context)
                         result.onSuccess { msg ->
                             isSuccess = true
                             statusText = msg
                         }.onFailure { err ->
                             isSuccess = false
-                            statusText = err.message ?: "Erreur lors de la réinitialisation."
+                            statusText = err.message ?: "Erreur lors du renouvellement du profil."
                         }
                         isResetting = false
                     }
@@ -149,11 +149,11 @@ class QuickResetProfileActivity : ComponentActivity() {
 
                             Text(
                                 text = if (isResetting) {
-                                    "Réinitialisation du Profil..."
+                                    "Création d'un Nouveau Téléphone..."
                                 } else if (isSuccess) {
-                                    "Profil Réinitialisé à Neuf !"
+                                    "Nouveau Téléphone Prêt !"
                                 } else {
-                                    "Réinitialisation Rapide"
+                                    "Renouvellement Nouveau Téléphone"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
@@ -187,7 +187,7 @@ class QuickResetProfileActivity : ComponentActivity() {
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Relancer la Réinitialisation à Neuf",
+                                        text = "Renouveler comme Nouveau Téléphone (1-Clic)",
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )

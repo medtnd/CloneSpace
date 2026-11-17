@@ -467,17 +467,15 @@ class MainViewModel : ViewModel() {
     fun resetProfileAsNew(context: Context, userId: Int? = null) {
         viewModelScope.launch {
             _isLoading.value = true
-            _snackbarMessage.value = "Réinitialisation complète du profil à neuf en cours..."
+            _snackbarMessage.value = "Destruction de l'ancien profil et création d'un Nouveau Téléphone complet en cours..."
 
-            if (com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile() &&
-                !ShizukuManager.isAuthorized()
-            ) {
+            if (com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
                 com.clonespace.app.data.service.CrossProfileResetBridge.triggerResetFromAnyProfile(context, userId)
                     .onSuccess { msg ->
                         _snackbarMessage.value = msg
                     }
                     .onFailure { err ->
-                        _snackbarMessage.value = "Erreur réinitialisation : ${err.message}"
+                        _snackbarMessage.value = "Erreur renouvellement : ${err.message}"
                     }
                 _isLoading.value = false
                 return@launch
@@ -494,12 +492,13 @@ class MainViewModel : ViewModel() {
                 manageProfileStateUseCase.resetAsNew(targetUid, context)
             } else {
                 // No secondary profile exists yet — create a fresh Standard Secondary User directly
-                createProfileUseCase("SecondarySpace", false)
+                val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
+                createProfileUseCase("NewPhone-$randomSuffix", false)
             }
 
             result.onSuccess { newProfile ->
                 val updatedProfiles = profiles.value
-                // Apply Maximum Isolation Fortress (brand-new ANDROID_ID, Advertising ID, FontScale, Disk Entropy)
+                // Apply Maximum Isolation Fortress (brand-new ANDROID_ID, Advertising ID, Settings Hash, FontScale, Dual Disk Entropy)
                 DeviceIdentityShieldManager.activateMaxIsolationFortress(
                     context = context,
                     profiles = updatedProfiles,
@@ -514,10 +513,11 @@ class MainViewModel : ViewModel() {
                     _selectedProfileFilter.value = newProfile.id
                 }
                 refreshApps(context)
+                val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
                 _snackbarMessage.value =
-                    "Profil '${newProfile.name}' (UID ${newProfile.id}) réinitialisé à neuf (Play Store, Mes fichiers, Galerie, Firefox, Rips + Nouvelle Identité) !"
+                    "Nouveau Téléphone '${newProfile.name}' créé (Nouvel UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
             }.onFailure { err ->
-                _snackbarMessage.value = "Erreur réinitialisation du profil : ${err.message}"
+                _snackbarMessage.value = "Erreur renouvellement du profil : ${err.message}"
             }
 
             _isLoading.value = false

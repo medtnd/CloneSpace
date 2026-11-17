@@ -447,11 +447,11 @@ class ProfileRepositoryImpl : ProfileRepository {
         val command = if (isManaged) {
             "pm create-user --profileOf 0 --managed \"$sanitizedName\""
         } else {
-            // Link Standard Secondary User to User 0 (--profileOf 0 --user-type android.os.usertype.profile.CLONE)
-            // when supported so Android's Vpn.java NATIVELY routes this profile through User 0's Personal VPN (tun0)
-            // WITHOUT any tunnel/proxy, and SystemUI Recents merges its tasks into Multitasking.
-            "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\" || " +
-                "pm create-user \"$sanitizedName\" || " +
+            // IMPORTANT: Create a TRUE isolated full.SECONDARY user (NOT android.os.usertype.profile.CLONE,
+            // because CLONE profiles share /sdcard, MediaStore, and parent Settings.Secure with User 0!).
+            // A full.SECONDARY user has 100% isolated /storage/emulated/<id>, MediaStore, Settings, KeyStore & userkey SSAID.
+            "pm create-user \"$sanitizedName\" || " +
+                "pm create-user --user-type android.os.usertype.full.SECONDARY \"$sanitizedName\" || " +
                 "pm create-user --profileOf 0 --managed \"$sanitizedName\""
         }
 
@@ -463,17 +463,26 @@ class ProfileRepositoryImpl : ProfileRepository {
             val newUserId = idMatch?.groupValues?.get(1)?.toIntOrNull()
                 ?: throw IllegalStateException("Could not parse user ID from output: $output")
 
-            // 1. Start user, unlock in background, disable quiet mode, and set user_setup_complete=1
+            // 1. Start user, unlock in background, disable quiet mode, disable Google Block Store backup, and set user_setup_complete=1
             ShellCommander.execute(
                 "am start-user -w $newUserId ; " +
-                    "cmd user set-quiet-mode --user $newUserId false ; " +
+                    "cmd user set-quiet-mode --user $newUserId false 2>/dev/null ; " +
+                    "bmgr --user $newUserId enable false 2>/dev/null || true ; " +
                     "settings put --user $newUserId secure user_setup_complete 1 ; " +
+                    "settings put --user $newUserId secure tv_user_setup_complete 1 ; " +
                     "settings put --user $newUserId global device_provisioned 1"
             )
 
             // 2. Remove all auto-installed Google bloatware & pre-populated system apps, keeping ONLY:
             //    Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace (in-profile Reset icon).
             configureMinimalStarterAppsForProfile(newUserId)
+
+            // 3. Ensure GMS, GSF, and Play Store start 100% virgin in this new OS user
+            ShellCommander.execute(
+                "pm clear --user $newUserId com.google.android.gsf 2>/dev/null || true ; " +
+                    "pm clear --user $newUserId com.google.android.gms 2>/dev/null || true ; " +
+                    "pm clear --user $newUserId com.android.vending 2>/dev/null || true"
+            )
 
             // Refresh profiles
             refreshProfiles()
@@ -535,9 +544,9 @@ class ProfileRepositoryImpl : ProfileRepository {
             ShellCommander.execute(uninstallAllCmd)
         }
 
-        // 3. Stop and remove the user profile from Android UserManager
+        // 3. Switch foreground to User 0 if needed, then stop and completely remove the user profile from Android UserManager
         val result = ShellCommander.execute(
-            "am stop-user -f $userId 2>/dev/null ; pm remove-user $userId"
+            "am switch-user 0 2>/dev/null || true ; am stop-user -f $userId 2>/dev/null ; pm remove-user $userId"
         )
 
         return result.mapCatching {
@@ -550,14 +559,18 @@ class ProfileRepositoryImpl : ProfileRepository {
     }
 
     /**
-     * Resets the secondary profile as a brand-new profile in ~2 seconds WITHOUT needing to manually
-     * delete and recreate the OS user container (so it can also be triggered directly from INSIDE
-     * the secondary profile without kicking the user out!):
-     * 1. Removes any non-starter apps and keeps ONLY Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph & CloneSpace.
-     * 2. Cycles `pm uninstall --user` + `pm install-existing --user` on Rips by Triumph & Firefox so Android
-     *    deletes their old `settings_ssaid.xml` entry and generates a 100% brand-new 64-bit ANDROID_ID (SSAID).
-     * 3. Runs `pm clear --user` on Play Store, GMS, GSF, Mes fichiers, Galerie, Firefox & Rips by Triumph.
-     * 4. Re-applies anti-kill & WebView protections so Rips by Triumph never closes by itself.
+     * COMPLETELY RENEWS the secondary profile like a BRAND-NEW PHONE:
+     * Why simple app reset wasn't enough:
+     * - Android computes `Settings.Secure.ANDROID_ID` (SSAID) via `HMAC-SHA256(userkey, pkg + cert)` where `userkey`
+     *   is stored per OS user in `/data/system/users/<userId>/settings_ssaid.xml`. Keeping the same `userId`
+     *   always regenerates the EXACT SAME `ANDROID_ID`, same `UserManager` serial number, same Linux UID, and same `/data/user_de/<id>`!
+     * - Therefore, this method performs a FULL OS USER DESTRUCTION (`pm remove-user $userId`) followed by
+     *   creating a BRAND-NEW OS USER (`pm create-user`) with:
+     *   1. A brand-new `userId` (e.g. 10 -> 11 -> 12) & brand-new `UserManager` serial number
+     *   2. A brand-new 256-bit `userkey` in `settings_ssaid.xml` -> 100% brand-new `ANDROID_ID` (SSAID) for Rips by Triumph, Firefox & Play Store
+     *   3. A brand-new hardware `keystore2` UID partition (`newUserId * 100000`)
+     *   4. A brand-new isolated `/storage/emulated/<newUserId>` & `MediaStore` database
+     *   5. Only Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace installed.
      */
     override suspend fun resetProfileAsNew(userId: Int, context: Context?): Result<UserProfile> {
         if (userId == 0) {
@@ -568,102 +581,29 @@ class ProfileRepositoryImpl : ProfileRepository {
             refreshProfiles().getOrDefault(emptyList())
         }
         val targetProfile = currentProfiles.find { it.id == userId }
-        val profileName = targetProfile?.name?.takeIf { it.isNotBlank() } ?: "SecondarySpace"
         val isManaged = targetProfile?.type == com.clonespace.app.data.model.ProfileType.MANAGED_WORK
+        val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
+        val newPhoneProfileName = "NewPhone-$randomSuffix"
 
-        // Ensure the profile is running and unlocked
-        ShellCommander.execute(
-            "am start-user -w $userId 2>/dev/null ; " +
-                "cmd user set-quiet-mode --user $userId false 2>/dev/null ; " +
-                "settings put --user $userId secure user_setup_complete 1 ; " +
-                "settings put --user $userId global device_provisioned 1"
-        )
+        // 1. Completely destroy the old OS user (wipes /data/system/users/<userId>/settings_ssaid.xml userkey,
+        //    keystore2 keys, /data/user/<userId>, /data/user_de/<userId>, /storage/emulated/<userId>, accounts_ce.db)
+        deleteProfile(userId)
 
-        // 1. Strip any bloatware/extra apps and ensure Play Store, Mes fichiers, Galerie, Firefox, Rips & CloneSpace are present
-        configureMinimalStarterAppsForProfile(userId)
-
-        // 2. Hard-rotate SSAID (uninstall + install-existing) & clear data on Rips by Triumph and Firefox
-        val dynamicTargets = discoverFirefoxAndRipsPackagesFromUser0()
-        val appsToHardCycleSsaid = (
-            dynamicTargets + listOf(
-                "org.mozilla.firefox",
-                "org.mozilla.firefox_beta",
-                "org.mozilla.fenix",
-                "com.triumph.rips",
-                "io.triumph.rips",
-                "app.triumph.rips",
-                "com.triumphlabs.rips",
-                "com.triumph.app",
-                "com.rips.triumph",
-                "com.rips.app"
-            )
-        ).distinct()
-
-        val cycleCmds = mutableListOf<String>()
-        for (pkg in appsToHardCycleSsaid) {
-            cycleCmds.add(
-                "am force-stop --user $userId $pkg 2>/dev/null ; " +
-                "pm clear --user $userId $pkg 2>/dev/null ; " +
-                "(pm uninstall --user $userId $pkg 2>/dev/null && " +
-                "(pm install-existing --user $userId $pkg 2>/dev/null || cmd package install-existing --user $userId $pkg 2>/dev/null)) ; " +
-                "pm enable --user $userId $pkg 2>/dev/null ; " +
-                "cmd deviceidle whitelist +$pkg 2>/dev/null ; " +
-                "am set-standby-bucket --user $userId $pkg active 2>/dev/null ; " +
-                "cmd appops set --user $userId $pkg RUN_IN_BACKGROUND allow 2>/dev/null ; " +
-                "cmd appops set --user $userId $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null ; " +
-                "cmd appops set --user $userId $pkg HIGH_SAMPLING_RATE_SENSORS allow 2>/dev/null ; " +
-                "cmd appops set --user $userId $pkg WAKE_LOCK allow 2>/dev/null || true"
-            )
-        }
-        cycleCmds.chunked(10).forEach { chunk ->
-            ShellCommander.execute(chunk.joinToString(" ; "))
+        // 2. Also remove any other leftover/half-deleted secondary profiles if any exist
+        val remainingSecondary = refreshProfiles().getOrDefault(emptyList()).filter { !it.isOwner && it.id == userId }
+        for (leftover in remainingSecondary) {
+            ShellCommander.execute("am stop-user -f ${leftover.id} 2>/dev/null ; pm remove-user ${leftover.id} 2>/dev/null || true")
         }
 
-        // 3. Wipe Play Store, GMS, GSF, Mes fichiers, and Galerie data (never clear CloneSpace itself so in-profile Reset UI stays alive!)
-        val packagesToClear = (
-            listOf(
-                "com.google.android.gms",
-                "com.google.android.gsf",
-                "com.android.vending",
-                "com.sec.android.app.myfiles",
-                "com.google.android.documentsui",
-                "com.android.documentsui",
-                "com.sec.android.gallery3d",
-                "com.miui.gallery",
-                "com.coloros.gallery3d",
-                "com.oneplus.gallery",
-                "com.android.gallery3d"
-            ) + dynamicTargets
-        ).filter {
-            !it.startsWith("com.aistudio.clonespace") && it != "com.clonespace.app"
-        }.distinct()
+        // 3. Create a brand-new OS user from scratch (new userId, new userkey/SSAID, new KeyStore UID namespace, new storage)
+        val createdResult = createWorkspace(newPhoneProfileName, isManaged)
 
-        val clearCmds = packagesToClear.map { pkg ->
-            "pm clear --user $userId $pkg 2>/dev/null || true"
+        return createdResult.mapCatching { newProfile ->
+            val refreshed = refreshProfiles().getOrDefault(emptyList())
+            val activeIds = refreshed.map { it.id }.toSet()
+            purgeGhostLauncherIcons(context, activeIds)
+            newProfile
         }
-        clearCmds.chunked(15).forEach { chunk ->
-            ShellCommander.execute(chunk.joinToString(" ; "))
-        }
-
-        // 4. Re-ensure WebView & Trichrome are enabled after clearing
-        ShellCommander.execute(
-            "pm install-existing --user $userId com.google.android.webview 2>/dev/null ; " +
-                "pm enable --user $userId com.google.android.webview 2>/dev/null ; " +
-                "pm install-existing --user $userId com.google.android.trichromelibrary 2>/dev/null ; " +
-                "pm enable --user $userId com.google.android.trichromelibrary 2>/dev/null || true"
-        )
-
-        refreshProfiles()
-        val updatedProfile = _profilesFlow.value.find { it.id == userId }
-            ?: targetProfile
-            ?: UserProfile(
-                id = userId,
-                name = profileName,
-                flags = if (isManaged) 0x30 else 0,
-                type = if (isManaged) com.clonespace.app.data.model.ProfileType.MANAGED_WORK else com.clonespace.app.data.model.ProfileType.SECONDARY,
-                isRunning = true
-            )
-        return Result.success(updatedProfile)
     }
 
     private fun parseProfiles(output: String): List<UserProfile> {

@@ -494,6 +494,8 @@ object DeviceIdentityShieldManager {
         }
     }
 
+    private val SCREEN_TIMEOUTS = listOf(60000, 120000, 180000, 300000, 600000)
+
     private suspend fun applyShieldToSingleProfileInternal(
         profileId: Int,
         profileIndex: Int,
@@ -504,10 +506,15 @@ object DeviceIdentityShieldManager {
                 append(secureRandom.nextInt(16).toString(16))
             }
         }
+        val shortHex4 = randomHex16.take(4).uppercase(Locale.US)
         val randomAdUuid = UUID.randomUUID().toString()
-        val randomModel = "${DEVICE_MODELS[secureRandom.nextInt(DEVICE_MODELS.size)]}-U$profileId"
-        val chosenFontScale = FONT_SCALES[(profileIndex + secureRandom.nextInt(FONT_SCALES.size)) % FONT_SCALES.size]
-        val randomEntropyMb = 14 + secureRandom.nextInt(65) // 14 MB .. 78 MB random StatFs padding
+        val baseModel = DEVICE_MODELS[secureRandom.nextInt(DEVICE_MODELS.size)]
+        val randomModel = "$baseModel-$shortHex4"
+        // Generate fine-grained unique font_scale (0.94 .. 1.08) so DisplayMetrics.scaledDensity & Canvas text bounds change every time
+        val randomScaleFloat = 0.94f + (secureRandom.nextInt(15) * 0.01f)
+        val chosenFontScale = String.format(Locale.US, "%.2f", randomScaleFloat)
+        val randomEntropyMb = 16 + secureRandom.nextInt(75) // 16 MB .. 90 MB random /data StatFs padding
+        val randomExtEntropyMb = 3 + secureRandom.nextInt(14) // 3 MB .. 16 MB random /storage/emulated/<id> StatFs padding
 
         val currentState = _state.value
         val shizukuReady = ShizukuManager.isAuthorized()
@@ -516,37 +523,76 @@ object DeviceIdentityShieldManager {
         if (shizukuReady) {
             val isRoot = ShellCommander.execute("id -u").getOrNull()?.trim() == "0"
 
-            // 1. Device Fingerprinting & Tracking Identifiers per user profile
+            // 0. Purge world-writable shared /data/local/tmp tracking markers & clear system clipboard
+            ShellCommander.execute(
+                "rm -rf /data/local/tmp/* /data/local/tmp/.* 2>/dev/null || true ; " +
+                "cmd clipboard clear-primary-clip --user 0 2>/dev/null || true ; " +
+                "cmd clipboard clear-primary-clip --user $profileId 2>/dev/null || true"
+            )
+
+            // 1. Device Fingerprinting, Tracking Identifiers & System Settings Hash Randomization per user profile
+            val screenTimeout = SCREEN_TIMEOUTS[secureRandom.nextInt(SCREEN_TIMEOUTS.size)]
+            val brightness = 85 + secureRandom.nextInt(140)
+            val brightnessMode = secureRandom.nextInt(2)
+            val longPressTimeout = 370 + secureRandom.nextInt(160)
+            val multiPressTimeout = 270 + secureRandom.nextInt(90)
+            val ttsRate = 94 + secureRandom.nextInt(18)
+            val ttsPitch = 94 + secureRandom.nextInt(18)
+            val timeFormat = if (secureRandom.nextBoolean()) "24" else "12"
+            val autoRotate = if (secureRandom.nextBoolean()) "1" else "0"
+
             ShellCommander.execute(
                 "settings put --user $profileId secure advertising_id $randomAdUuid ; " +
                 "settings put --user $profileId secure limit_ad_tracking 1 ; " +
                 "settings put --user $profileId secure bluetooth_name '$randomModel' ; " +
                 "settings put --user $profileId global device_name '$randomModel' ; " +
+                "settings put --user $profileId global wifi_p2p_device_name '$randomModel' ; " +
                 "settings put --user $profileId secure android_id $randomHex16 ; " +
+                "settings put --user $profileId system screen_off_timeout $screenTimeout ; " +
+                "settings put --user $profileId system screen_brightness $brightness ; " +
+                "settings put --user $profileId system screen_brightness_mode $brightnessMode ; " +
+                "settings put --user $profileId secure long_press_timeout $longPressTimeout ; " +
+                "settings put --user $profileId secure multi_press_timeout $multiPressTimeout ; " +
+                "settings put --user $profileId secure tts_default_rate $ttsRate ; " +
+                "settings put --user $profileId secure tts_default_pitch $ttsPitch ; " +
+                "settings put --user $profileId system time_12_24 $timeFormat ; " +
+                "settings put --user $profileId system accelerometer_rotation $autoRotate ; " +
                 "content insert --uri content://settings/secure --user $profileId --bind name:s:android_id --bind value:s:$randomHex16 2>/dev/null || true"
             )
 
-            // 2. Conceal ADB / Developer Mode / USB Debugging / Mock Location state in secondary profile
+            // 2. Conceal ADB / Developer Mode / USB Debugging / Mock Location / Accessibility state in secondary profile
             if (currentState.concealAdbAndDevMode) {
                 ShellCommander.execute(
                     "settings put --user $profileId secure development_settings_enabled 0 ; " +
                     "settings put --user $profileId secure adb_enabled 0 ; " +
                     "settings put --user $profileId secure bugreport_in_power_menu 0 ; " +
-                    "settings put --user $profileId secure mock_location 0"
+                    "settings put --user $profileId secure mock_location 0 ; " +
+                    "settings put --user $profileId secure touch_exploration_enabled 0 ; " +
+                    "settings put --user $profileId secure enabled_accessibility_services '' 2>/dev/null || true"
                 )
             }
 
-            // 3. DisplayMetrics (font_scale / animation scale) & Disk Space (StatFs) Entropy
+            // 3. DisplayMetrics (font_scale / animation scales) & Dual Disk Space (StatFs /data + /storage/emulated/<id>) Entropy
             if (currentState.spoofDisplayAndDiskEntropy) {
-                val animScale = String.format(Locale.US, "%.2f", 0.85f + secureRandom.nextFloat() * 0.30f)
-                val entropyBytes = randomEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(524288)
+                val animScale1 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
+                val animScale2 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
+                val entropyBytes = randomEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
+                val extEntropyBytes = randomExtEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
+                val photoBytes1 = 180000 + secureRandom.nextInt(420000)
+                val photoBytes2 = 180000 + secureRandom.nextInt(420000)
+
                 ShellCommander.execute(
                     "settings put --user $profileId system font_scale $chosenFontScale ; " +
-                    "settings put --user $profileId global window_animation_scale $animScale ; " +
-                    "settings put --user $profileId global transition_animation_scale $animScale ; " +
-                    "rm -f /data/local/tmp/.clonespace_entropy_$profileId 2>/dev/null ; " +
+                    "settings put --user $profileId global window_animation_scale $animScale1 ; " +
+                    "settings put --user $profileId global transition_animation_scale $animScale2 ; " +
+                    "settings put --user $profileId global animator_duration_scale $animScale1 ; " +
                     "truncate -s $entropyBytes /data/local/tmp/.clonespace_entropy_$profileId 2>/dev/null || " +
-                    "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=$randomEntropyMb 2>/dev/null || true"
+                    "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=$randomEntropyMb 2>/dev/null || true ; " +
+                    "mkdir -p /storage/emulated/$profileId/DCIM/.thumbnails /storage/emulated/$profileId/Pictures 2>/dev/null || true ; " +
+                    "rm -f /storage/emulated/$profileId/DCIM/.thumbnails/.thumbdata_* /storage/emulated/$profileId/Pictures/IMG_*.jpg 2>/dev/null || true ; " +
+                    "truncate -s $extEntropyBytes /storage/emulated/$profileId/DCIM/.thumbnails/.thumbdata_$shortHex4 2>/dev/null || true ; " +
+                    "truncate -s $photoBytes1 /storage/emulated/$profileId/Pictures/IMG_${shortHex4}_01.jpg 2>/dev/null || true ; " +
+                    "truncate -s $photoBytes2 /storage/emulated/$profileId/Pictures/IMG_${shortHex4}_02.jpg 2>/dev/null || true"
                 )
             }
 
@@ -603,10 +649,14 @@ object DeviceIdentityShieldManager {
                 ShellCommander.execute(
                     "cmd appops set --user $profileId $pkg READ_DEVICE_IDENTIFIERS ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg GET_USAGE_STATS ignore 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg LOADER_USAGE_STATS ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg READ_PHONE_STATE ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg READ_PHONE_NUMBERS ignore 2>/dev/null ; " +
                     "cmd appops set --user $profileId $pkg QUERY_ALL_PACKAGES ignore 2>/dev/null ; " +
-                    "cmd appops set --user $profileId $pkg GET_ACCOUNTS ignore 2>/dev/null || true"
+                    "cmd appops set --user $profileId $pkg GET_ACCOUNTS ignore 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_ATTRIBUTION ignore 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_CUSTOM_AUDIENCE ignore 2>/dev/null ; " +
+                    "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_TOPICS ignore 2>/dev/null || true"
                 )
 
                 // Silent Clipboard & Wi-Fi / Bluetooth Scan masking ('ignore' prevents crashes)
@@ -663,7 +713,7 @@ object DeviceIdentityShieldManager {
             mockedAdvertisingId = randomAdUuid,
             mockedDeviceName = randomModel,
             customFontScale = chosenFontScale,
-            diskEntropyMegabytes = randomEntropyMb,
+            diskEntropyMegabytes = randomEntropyMb + randomExtEntropyMb,
             widevineConcealed = currentState.maskWidevineDrm,
             keystoreIsolated = currentState.isolateKeyStoreAttestation,
             strictSensorAndClipboardLock = currentState.strictAppOpsSensorClipboardLock,

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.AlertDialog
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,7 @@ fun ProfileCard(
     isVpnCovered: Boolean = false,
     identityAlias: ProfileIdentityAlias? = null,
     onRotateIdentity: ((Int) -> Unit)? = null,
+    onResetAsNew: ((Int) -> Unit)? = null,
     onStart: (Int) -> Unit,
     onStop: (Int) -> Unit,
     onDelete: (Int) -> Unit,
@@ -343,6 +346,34 @@ fun ProfileCard(
                             )
                         }
                     }
+                }
+            }
+
+            if (!profile.isOwner && onResetAsNew != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = { onResetAsNew(profile.id) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF06B6D4)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reset_profile_as_new_button_${profile.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Réinitialiser comme Nouveau Profil (1-Clic)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
                 }
             }
         }

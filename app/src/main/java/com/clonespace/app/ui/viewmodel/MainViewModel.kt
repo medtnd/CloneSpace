@@ -452,6 +452,48 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun resetProfileAsNew(context: Context, userId: Int? = null) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            _snackbarMessage.value = "Réinitialisation complète du profil à neuf en cours..."
+
+            val currentSecondary = profiles.value.filter { !it.isOwner }
+            val targetUid = userId?.takeIf { it != 0 }
+                ?: currentSecondary.firstOrNull {
+                    it.type != com.clonespace.app.data.model.ProfileType.MANAGED_WORK
+                }?.id
+                ?: currentSecondary.firstOrNull()?.id
+
+            val result = if (targetUid != null) {
+                manageProfileStateUseCase.resetAsNew(targetUid, context)
+            } else {
+                // No secondary profile exists yet — create a fresh Standard Secondary User directly
+                createProfileUseCase("SecondarySpace", false)
+            }
+
+            result.onSuccess { newProfile ->
+                val updatedProfiles = profiles.value
+                // Automatically apply Maximum Isolation Fortress (brand-new ANDROID_ID, SSAIDs, FontScale, Disk Entropy, GSF purge)
+                DeviceIdentityShieldManager.activateMaxIsolationFortress(context, updatedProfiles)
+                // Refresh and apply Direct VPN coverage without tunnel
+                PersonalVpnBridgeManager.refreshVpnStatus(context)
+                if (vpnState.value.isBridgeEnabled) {
+                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, updatedProfiles)
+                }
+                if (_selectedProfileFilter.value != null && _selectedProfileFilter.value != 0) {
+                    _selectedProfileFilter.value = newProfile.id
+                }
+                refreshApps(context)
+                _snackbarMessage.value =
+                    "Profil '${newProfile.name}' (UID ${newProfile.id}) réinitialisé à neuf (Play Store, Mes fichiers, Galerie, Firefox, Rips + Nouvelle Identité) !"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Erreur réinitialisation du profil : ${err.message}"
+            }
+
+            _isLoading.value = false
+        }
+    }
+
     fun cloneApp(targetUserId: Int, packageName: String) {
         viewModelScope.launch {
             cloneAppUseCase.cloneSingle(targetUserId, packageName)

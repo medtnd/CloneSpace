@@ -506,6 +506,94 @@ class ProfileRepositoryImpl : ProfileRepository {
         }
     }
 
+    override suspend fun resetProfileAsNew(userId: Int, context: Context?): Result<UserProfile> {
+        if (userId == 0) {
+            return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be reset."))
+        }
+
+        val currentProfiles = _profilesFlow.value.ifEmpty {
+            refreshProfiles().getOrDefault(emptyList())
+        }
+        val targetProfile = currentProfiles.find { it.id == userId }
+        val profileName = targetProfile?.name?.takeIf { it.isNotBlank() } ?: "SecondarySpace"
+        // Standard Secondary User uses isManaged = false
+        val isManaged = targetProfile?.type == com.clonespace.app.data.model.ProfileType.MANAGED_WORK
+
+        // Stage 1: Cleanly remove the existing profile (including all icons, Recents tasks, Google accounts, KeyStore & SSAID salt)
+        // and immediately recreate a fresh profile with the same name and starter apps
+        deleteProfile(userId)
+
+        val recreatedResult = createWorkspace(profileName, isManaged)
+        if (recreatedResult.isSuccess) {
+            val newProfile = recreatedResult.getOrThrow()
+            val newUid = newProfile.id
+
+            // Ensure all starter apps (Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph) have 100% clean data
+            val dynamicTargets = discoverFirefoxAndRipsPackagesFromUser0()
+            val starterPackagesToClear = (
+                listOf(
+                    "com.google.android.gms",
+                    "com.google.android.gsf",
+                    "com.android.vending"
+                ) + DESIRED_STARTER_APPS + dynamicTargets
+            ).distinct()
+
+            val clearCmds = starterPackagesToClear.map { pkg ->
+                "pm clear --user $newUid $pkg 2>/dev/null || true"
+            }
+            clearCmds.chunked(20).forEach { chunk ->
+                ShellCommander.execute(chunk.joinToString(" ; "))
+            }
+
+            val activeIds = _profilesFlow.value.map { it.id }.toSet()
+            purgeGhostLauncherIcons(context, activeIds)
+            return Result.success(newProfile)
+        }
+
+        // Stage 2 Fallback (if OEM blocked back-to-back user removal/creation): In-place factory reset of the profile
+        ShellCommander.execute(
+            "am start-user -w $userId ; " +
+                "cmd user set-quiet-mode --user $userId false ; " +
+                "settings put --user $userId secure user_setup_complete 1 ; " +
+                "settings put --user $userId global device_provisioned 1"
+        )
+        configureMinimalStarterAppsForProfile(userId)
+
+        val allRemainingPkgsOut = ShellCommander.execute("pm list packages --user $userId 2>/dev/null")
+            .getOrNull().orEmpty()
+        val remainingPkgs = allRemainingPkgsOut.lineSequence()
+            .map { it.trim().removePrefix("package:").trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    it != "android" &&
+                    it != "com.android.systemui" &&
+                    it != "com.android.settings"
+            }
+            .toList()
+
+        val wipeCmds = remainingPkgs.map { pkg ->
+            "pm clear --user $userId $pkg 2>/dev/null || true"
+        }
+        wipeCmds.chunked(20).forEach { chunk ->
+            ShellCommander.execute(chunk.joinToString(" ; "))
+        }
+
+        refreshProfiles()
+        val activeIds = _profilesFlow.value.map { it.id }.toSet()
+        purgeGhostLauncherIcons(context, activeIds)
+
+        val fallbackProfile = _profilesFlow.value.find { it.id == userId }
+            ?: targetProfile
+            ?: UserProfile(
+                id = userId,
+                name = profileName,
+                flags = if (isManaged) 0x30 else 0,
+                type = if (isManaged) com.clonespace.app.data.model.ProfileType.MANAGED_WORK else com.clonespace.app.data.model.ProfileType.SECONDARY,
+                isRunning = true
+            )
+        return Result.success(fallbackProfile)
+    }
+
     private fun parseProfiles(output: String): List<UserProfile> {
         val profiles = mutableListOf<UserProfile>()
         val lines = output.lines()

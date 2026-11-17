@@ -10,4 +10,5 @@ interface ProfileRepository {
     suspend fun startProfile(userId: Int): Result<Unit>
     suspend fun stopProfile(userId: Int): Result<Unit>
     suspend fun deleteProfile(userId: Int): Result<Unit>
+    suspend fun resetProfileAsNew(userId: Int, context: android.content.Context? = null): Result<UserProfile>
 }

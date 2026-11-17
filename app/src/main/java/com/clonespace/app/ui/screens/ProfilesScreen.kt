@@ -59,6 +59,7 @@ fun ProfilesScreen(
     onStartProfile: (Int) -> Unit,
     onStopProfile: (Int) -> Unit,
     onDeleteProfile: (Int) -> Unit,
+    onResetProfileAsNew: (Int) -> Unit = {},
     onViewProfileApps: (Int) -> Unit,
     onCreateProfileClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -150,6 +151,7 @@ fun ProfilesScreen(
                     isVpnCovered = isVpnCovered,
                     identityAlias = identityAlias,
                     onRotateIdentity = if (profile.id != 0) onRotateSingleProfileIdentity else null,
+                    onResetAsNew = if (profile.id != 0) onResetProfileAsNew else null,
                     onStart = onStartProfile,
                     onStop = onStopProfile,
                     onDelete = onDeleteProfile,

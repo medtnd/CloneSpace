@@ -177,6 +177,7 @@ fun MainScaffold(
                     onSyncVpnApp = { pkg -> viewModel.syncVpnAppToProfiles(pkg) },
                     onToggleVpnDirectMode = { direct -> viewModel.setVpnDirectMode(context, direct) },
                     onPurgeGhostIcons = { viewModel.purgeGhostLauncherIcons(context) },
+                    onResetSecondaryProfileAsNew = { viewModel.resetProfileAsNew(context, null) },
                     onToggleIdentityShield = { enable -> viewModel.toggleIdentityShield(context, enable) },
                     onActivateMaxIsolation = { viewModel.activateMaxIsolation(context) },
                     onRotateAllIdentities = { viewModel.rotateAllProfileIdentities(context) },
@@ -223,6 +224,7 @@ fun MainScaffold(
                         onStartProfile = { viewModel.startProfile(it) },
                         onStopProfile = { viewModel.stopProfile(it) },
                         onDeleteProfile = { viewModel.deleteProfile(context, it) },
+                        onResetProfileAsNew = { uid -> viewModel.resetProfileAsNew(context, uid) },
                         onViewProfileApps = { uid ->
                             viewModel.setSelectedProfileFilter(uid)
                             selectedTab = 2

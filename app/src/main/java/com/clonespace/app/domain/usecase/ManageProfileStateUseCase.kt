@@ -21,4 +21,11 @@ class ManageProfileStateUseCase(private val repository: ProfileRepository) {
         }
         return repository.deleteProfile(userId)
     }
+
+    suspend fun resetAsNew(userId: Int, context: android.content.Context? = null): Result<com.clonespace.app.data.model.UserProfile> {
+        if (userId == 0) {
+            return Result.failure(IllegalArgumentException("Safety guard: Cannot reset User 0 (Primary User)."))
+        }
+        return repository.resetProfileAsNew(userId, context)
+    }
 }

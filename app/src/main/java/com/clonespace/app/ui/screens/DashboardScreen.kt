@@ -105,60 +105,66 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Direct 1-Click Full Phone Renewal Banner (works both inside Secondary Profile and from Main Profile)
-        item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.5.dp, Color(0xFF06B6D4).copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
-                color = Color(0xFF06B6D4).copy(alpha = 0.12f)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = if (currentUserId != 0) {
-                            "Profil Secondaire Actif (UID $currentUserId) • Nouveau Téléphone 1-Clic"
-                        } else {
-                            "Renouveler en Nouveau Téléphone Complet (1-Clic)"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Détruit intégralement l'ancien utilisateur Android (pm remove-user) et recrée un nouvel utilisateur vierge (nouvel UID, nouvelle clé maîtresse userkey ANDROID_ID / SSAID, nouveau KeyStore matériel, stockage isolé vierge et 15 paramètres système aléatoires) avec basculement automatique.",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onResetSecondaryProfileAsNew,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF06B6D4)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("top_reset_secondary_profile_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestartAlt,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+        val currentProfileObj = profiles.find { it.id == currentUserId }
+        val showResetBanner = currentUserId == 0 ||
+            (currentProfileObj?.isStandardSecondaryUser ?: (currentUserId !in 95..199 && currentUserId != 999))
+
+        // Direct 1-Click Full Phone Renewal Banner (ONLY for Standard Secondary User — never Work Profile, Secure Folder, or Dual Messenger)
+        if (showResetBanner) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.5.dp, Color(0xFF06B6D4).copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
+                    color = Color(0xFF06B6D4).copy(alpha = 0.12f)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
                         Text(
                             text = if (currentUserId != 0) {
-                                "Renouveler CE Profil comme un Nouveau Téléphone (1-Clic)"
+                                "Standard Secondary User (UID $currentUserId) • Nouveau Téléphone 1-Clic"
                             } else {
-                                "Renouveler le Profil comme un Nouveau Téléphone (1-Clic)"
+                                "Renouveler Standard Secondary User (1-Clic)"
                             },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Réservé uniquement au Standard Secondary User (ne s'installe ni n'agit jamais dans le Work Profile, le Dossier sécurisé ou la Double messagerie). Détruit l'ancien utilisateur secondaire et recrée un nouvel utilisateur vierge avec nouveau userkey ANDROID_ID / SSAID.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onResetSecondaryProfileAsNew,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF06B6D4)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("top_reset_secondary_profile_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (currentUserId != 0) {
+                                    "Renouveler CE Standard Secondary User (1-Clic)"
+                                } else {
+                                    "Renouveler Standard Secondary User (1-Clic)"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }

@@ -62,10 +62,11 @@
             android:taskAffinity="com.clonespace.app.recents"
             android:exported="true" />
 
-        <!-- In-Profile 1-Click Reset Activity (installed inside secondary profiles for instant reset without opening User 0) -->
+        <!-- In-Profile 1-Click Reset Activity (disabled by default; enabled ONLY inside Standard Secondary Users) -->
         <activity
             android:name="com.clonespace.app.QuickResetProfileActivity"
             android:label="Reset Profil (1-Clic)"
+            android:enabled="false"
             android:exported="true"
             android:taskAffinity="com.clonespace.app.quickreset"
             android:theme="@style/Theme.CloneSpace">

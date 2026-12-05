@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -86,6 +87,7 @@ fun ProfileCarousel(
             items(profiles, key = { it.id }) { profile ->
                 val icon = when (profile.type) {
                     ProfileType.MANAGED_WORK -> Icons.Rounded.Business
+                    ProfileType.SECURE_FOLDER -> Icons.Rounded.Lock
                     ProfileType.OEM_CLONE -> Icons.Rounded.ContentCopy
                     else -> Icons.Rounded.AccountCircle
                 }

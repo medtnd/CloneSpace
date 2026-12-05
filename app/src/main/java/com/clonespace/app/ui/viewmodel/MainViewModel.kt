@@ -481,33 +481,41 @@ class MainViewModel : ViewModel() {
                 return@launch
             }
 
-            val currentSecondary = profiles.value.filter { !it.isOwner }
-            val targetUid = userId?.takeIf { it != 0 }
-                ?: currentSecondary.firstOrNull {
-                    it.type != com.clonespace.app.data.model.ProfileType.MANAGED_WORK
-                }?.id
-                ?: currentSecondary.firstOrNull()?.id
+            val standardSecondaries = profiles.value.filter { it.isStandardSecondaryUser }
+            val targetUid = if (userId != null && userId != 0) {
+                val target = profiles.value.find { it.id == userId }
+                if (target == null || !target.isStandardSecondaryUser) {
+                    val label = target?.type?.displayName ?: "profil non autorisé"
+                    _snackbarMessage.value =
+                        "Sécurité : Le reset profil est réservé uniquement au Standard Secondary User (bloqué sur $label)."
+                    _isLoading.value = false
+                    return@launch
+                }
+                target.id
+            } else {
+                standardSecondaries.firstOrNull()?.id
+            }
 
             val result = if (targetUid != null) {
                 manageProfileStateUseCase.resetAsNew(targetUid, context)
             } else {
-                // No secondary profile exists yet — create a fresh Standard Secondary User directly
+                // No Standard Secondary User exists yet — create a fresh Standard Secondary User directly
                 val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
                 createProfileUseCase("NewPhone-$randomSuffix", false)
             }
 
             result.onSuccess { newProfile ->
-                val updatedProfiles = profiles.value
-                // Apply Maximum Isolation Fortress (brand-new ANDROID_ID, Advertising ID, Settings Hash, FontScale, Dual Disk Entropy)
+                val standardOnly = profiles.value.filter { it.isStandardSecondaryUser }.ifEmpty { listOf(newProfile) }
+                // Apply Maximum Isolation Fortress ONLY to Standard Secondary User(s)
                 DeviceIdentityShieldManager.activateMaxIsolationFortress(
                     context = context,
-                    profiles = updatedProfiles,
+                    profiles = standardOnly,
                     hardResetApps = false
                 )
                 // Refresh and apply Direct VPN coverage without tunnel
                 PersonalVpnBridgeManager.refreshVpnStatus(context)
                 if (vpnState.value.isBridgeEnabled) {
-                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, updatedProfiles)
+                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
                 }
                 if (_selectedProfileFilter.value != null && _selectedProfileFilter.value != 0) {
                     _selectedProfileFilter.value = newProfile.id
@@ -515,7 +523,7 @@ class MainViewModel : ViewModel() {
                 refreshApps(context)
                 val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
                 _snackbarMessage.value =
-                    "Nouveau Téléphone '${newProfile.name}' créé (Nouvel UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
+                    "Nouveau Téléphone '${newProfile.name}' créé (Standard Secondary User UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
             }.onFailure { err ->
                 _snackbarMessage.value = "Erreur renouvellement du profil : ${err.message}"
             }

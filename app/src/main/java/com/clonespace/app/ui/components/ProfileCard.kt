@@ -75,6 +75,7 @@ fun ProfileCard(
 
     val icon = when (profile.type) {
         ProfileType.MANAGED_WORK -> Icons.Rounded.Business
+        ProfileType.SECURE_FOLDER -> Icons.Rounded.Lock
         ProfileType.OEM_CLONE -> Icons.Rounded.ContentCopy
         else -> Icons.Rounded.AccountCircle
     }
@@ -82,6 +83,7 @@ fun ProfileCard(
     val typeColor = when (profile.type) {
         ProfileType.OWNER_SYSTEM -> MaterialTheme.colorScheme.primary
         ProfileType.MANAGED_WORK -> Color(0xFF0284C7)
+        ProfileType.SECURE_FOLDER -> Color(0xFFF59E0B)
         ProfileType.OEM_CLONE -> Color(0xFF8B5CF6)
         ProfileType.SECONDARY -> Color(0xFF10B981)
         ProfileType.GUEST -> WarningAmber
@@ -349,7 +351,7 @@ fun ProfileCard(
                 }
             }
 
-            if (!profile.isOwner && onResetAsNew != null) {
+            if (profile.isStandardSecondaryUser && onResetAsNew != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
                     onClick = { onResetAsNew(profile.id) },
@@ -369,7 +371,7 @@ fun ProfileCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Réinitialiser comme Nouveau Profil (1-Clic)",
+                        text = "Renouveler Standard Secondary User (1-Clic)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White

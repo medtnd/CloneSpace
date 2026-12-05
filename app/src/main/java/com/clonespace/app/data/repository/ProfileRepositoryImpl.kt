@@ -47,8 +47,13 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.clonespace.app"
         )
 
+        private const val CLONESPACE_PACKAGE = "com.aistudio.clonespace.vqxkpl"
+        private const val QUICK_RESET_COMPONENT =
+            "com.aistudio.clonespace.vqxkpl/com.clonespace.app.QuickResetProfileActivity"
+
         // The ONLY user-facing apps desired after profile creation:
-        // Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace (for in-profile 1-click Reset)
+        // Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph.
+        // Note: CloneSpace + QuickResetProfileActivity are added ONLY for Standard Secondary Users (never Work Profile, Secure Folder, or Dual Messenger).
         private val DESIRED_STARTER_APPS = listOf(
             // 1. Google Play Store
             "com.android.vending",
@@ -80,9 +85,7 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.rips.triumph",
             "com.rips.app",
             "co.triumph.rips",
-            "gg.triumph.rips",
-            // 6. CloneSpace (provides the "Reset Profil à Neuf" launcher icon directly inside the secondary profile)
-            "com.aistudio.clonespace.vqxkpl"
+            "gg.triumph.rips"
         )
 
         /**
@@ -242,7 +245,10 @@ class ProfileRepositoryImpl : ProfileRepository {
          *    and CloneSpace (for in-profile 1-click Reset) are kept and explicitly installed/enabled from User 0.
          * 3. WebView/Trichrome and anti-kill protections are applied so Rips by Triumph never closes by itself.
          */
-        suspend fun configureMinimalStarterAppsForProfile(userId: Int) {
+        suspend fun configureMinimalStarterAppsForProfile(
+            userId: Int,
+            isStandardSecondaryUser: Boolean = true
+        ) {
             if (userId == 0) return
 
             val dynamicUser0Targets = discoverFirefoxAndRipsPackagesFromUser0()
@@ -285,18 +291,20 @@ class ProfileRepositoryImpl : ProfileRepository {
                 cmds.add("pm disable-user --user $userId $pkg 2>/dev/null ; pm uninstall --user $userId $pkg 2>/dev/null || true")
             }
 
-            // Explicitly ensure Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, CloneSpace, and WebView/GMS
-            // are installed from User 0 and enabled in this profile
-            val packagesToEnsurePresent = (
-                listOf(
-                    "com.google.android.gms",
-                    "com.google.android.gsf",
-                    "com.google.android.webview",
-                    "com.android.webview",
-                    "com.google.android.trichromelibrary",
-                    "com.aistudio.clonespace.vqxkpl"
-                ) + DESIRED_STARTER_APPS + dynamicUser0Targets
-            ).distinct()
+            // Explicitly ensure Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and WebView/GMS
+            // are installed from User 0 and enabled in this profile.
+            // Install CloneSpace + QuickResetProfileActivity ONLY inside Standard Secondary Users!
+            val baseCore = mutableListOf(
+                "com.google.android.gms",
+                "com.google.android.gsf",
+                "com.google.android.webview",
+                "com.android.webview",
+                "com.google.android.trichromelibrary"
+            )
+            if (isStandardSecondaryUser) {
+                baseCore.add(CLONESPACE_PACKAGE)
+            }
+            val packagesToEnsurePresent = (baseCore + DESIRED_STARTER_APPS + dynamicUser0Targets).distinct()
 
             for (pkg in packagesToEnsurePresent) {
                 cmds.add(
@@ -305,16 +313,26 @@ class ProfileRepositoryImpl : ProfileRepository {
                 )
             }
 
-            // Stabilize Rips by Triumph, Firefox, and CloneSpace against background kills, Doze, and sensor crashes
-            val priorityPkgs = (
-                dynamicUser0Targets + listOf(
-                    "org.mozilla.firefox",
-                    "com.triumph.rips",
-                    "io.triumph.rips",
-                    "app.triumph.rips",
-                    "com.aistudio.clonespace.vqxkpl"
+            if (isStandardSecondaryUser) {
+                cmds.add("pm enable --user $userId $QUICK_RESET_COMPONENT 2>/dev/null || true")
+            } else {
+                cmds.add(
+                    "pm disable-user --user $userId $QUICK_RESET_COMPONENT 2>/dev/null ; " +
+                        "pm uninstall --user $userId $CLONESPACE_PACKAGE 2>/dev/null || true"
                 )
-            ).distinct()
+            }
+
+            // Stabilize Rips by Triumph, Firefox, and (for Standard Secondary Users) CloneSpace against background kills
+            val priorityList = mutableListOf(
+                "org.mozilla.firefox",
+                "com.triumph.rips",
+                "io.triumph.rips",
+                "app.triumph.rips"
+            )
+            if (isStandardSecondaryUser) {
+                priorityList.add(CLONESPACE_PACKAGE)
+            }
+            val priorityPkgs = (dynamicUser0Targets + priorityList).distinct()
 
             for (pkg in priorityPkgs) {
                 cmds.add(
@@ -421,19 +439,31 @@ class ProfileRepositoryImpl : ProfileRepository {
         val result = ShellCommander.execute("pm list users")
         return result.mapCatching { output ->
             val parsedList = parseProfiles(output)
-            // Ensure all running secondary/space profiles have user_setup_complete=1, quiet-mode=false,
-            // WebView enabled (prevents Rips crashes), and CloneSpace installed (provides in-profile Reset icon)
+            // Keep QuickResetProfileActivity disabled in User 0 (only Standard Secondary Users get the in-profile icon)
+            ShellCommander.execute("pm disable-user --user 0 $QUICK_RESET_COMPONENT 2>/dev/null || true")
+
             for (profile in parsedList) {
-                if (profile.id != 0 && profile.isRunning) {
+                if (profile.isOwner) continue
+
+                if (profile.isStandardSecondaryUser && profile.isRunning) {
+                    // ONLY Standard Secondary Users get CloneSpace + QuickResetProfileActivity enabled
                     ShellCommander.execute(
-                        "cmd user set-quiet-mode --user ${profile.id} false ; " +
+                        "cmd user set-quiet-mode --user ${profile.id} false 2>/dev/null ; " +
                             "settings put --user ${profile.id} secure user_setup_complete 1 ; " +
                             "settings put --user ${profile.id} global device_provisioned 1 ; " +
-                            "(pm install-existing --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null || " +
-                            "cmd package install-existing --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null) ; " +
-                            "pm enable --user ${profile.id} com.aistudio.clonespace.vqxkpl 2>/dev/null ; " +
+                            "(pm install-existing --user ${profile.id} $CLONESPACE_PACKAGE 2>/dev/null || " +
+                            "cmd package install-existing --user ${profile.id} $CLONESPACE_PACKAGE 2>/dev/null) ; " +
+                            "pm enable --user ${profile.id} $CLONESPACE_PACKAGE 2>/dev/null ; " +
+                            "pm enable --user ${profile.id} $QUICK_RESET_COMPONENT 2>/dev/null ; " +
                             "pm install-existing --user ${profile.id} com.google.android.webview 2>/dev/null ; " +
                             "pm enable --user ${profile.id} com.google.android.webview 2>/dev/null || true"
+                    )
+                } else if (!profile.isStandardSecondaryUser) {
+                    // Work Profile, Dossier sécurisé (Secure Folder), Double messagerie (Dual Messenger), OEM Clone, Guest:
+                    // NEVER install Reset Profil here — and automatically clean up any leftover icon from earlier versions.
+                    ShellCommander.execute(
+                        "pm disable-user --user ${profile.id} $QUICK_RESET_COMPONENT 2>/dev/null ; " +
+                            "pm uninstall --user ${profile.id} $CLONESPACE_PACKAGE 2>/dev/null || true"
                     )
                 }
             }
@@ -474,8 +504,8 @@ class ProfileRepositoryImpl : ProfileRepository {
             )
 
             // 2. Remove all auto-installed Google bloatware & pre-populated system apps, keeping ONLY:
-            //    Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace (in-profile Reset icon).
-            configureMinimalStarterAppsForProfile(newUserId)
+            //    Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and (ONLY for Standard Secondary User) CloneSpace Reset icon.
+            configureMinimalStarterAppsForProfile(newUserId, isStandardSecondaryUser = !isManaged)
 
             // 3. Ensure GMS, GSF, and Play Store start 100% virgin in this new OS user
             ShellCommander.execute(
@@ -577,11 +607,17 @@ class ProfileRepositoryImpl : ProfileRepository {
             return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be reset."))
         }
 
-        val currentProfiles = _profilesFlow.value.ifEmpty {
-            refreshProfiles().getOrDefault(emptyList())
-        }
+        val currentProfiles = refreshProfiles().getOrDefault(_profilesFlow.value)
         val targetProfile = currentProfiles.find { it.id == userId }
-        val isManaged = targetProfile?.type == com.clonespace.app.data.model.ProfileType.MANAGED_WORK
+        if (targetProfile == null || !targetProfile.isStandardSecondaryUser) {
+            val typeLabel = targetProfile?.type?.displayName ?: "profil non autorisé"
+            return Result.failure(
+                IllegalArgumentException(
+                    "Sécurité : Le reset profil est réservé uniquement au Standard Secondary User (bloqué sur $typeLabel — UID $userId)."
+                )
+            )
+        }
+
         val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
         val newPhoneProfileName = "NewPhone-$randomSuffix"
 
@@ -589,14 +625,14 @@ class ProfileRepositoryImpl : ProfileRepository {
         //    keystore2 keys, /data/user/<userId>, /data/user_de/<userId>, /storage/emulated/<userId>, accounts_ce.db)
         deleteProfile(userId)
 
-        // 2. Also remove any other leftover/half-deleted secondary profiles if any exist
-        val remainingSecondary = refreshProfiles().getOrDefault(emptyList()).filter { !it.isOwner && it.id == userId }
+        // 2. Also remove any leftover/half-deleted trace of the same userId if it still exists
+        val remainingSecondary = refreshProfiles().getOrDefault(emptyList()).filter { it.isStandardSecondaryUser && it.id == userId }
         for (leftover in remainingSecondary) {
             ShellCommander.execute("am stop-user -f ${leftover.id} 2>/dev/null ; pm remove-user ${leftover.id} 2>/dev/null || true")
         }
 
-        // 3. Create a brand-new OS user from scratch (new userId, new userkey/SSAID, new KeyStore UID namespace, new storage)
-        val createdResult = createWorkspace(newPhoneProfileName, isManaged)
+        // 3. Create a brand-new Standard Secondary User from scratch (new userId, new userkey/SSAID, new KeyStore UID namespace, new storage)
+        val createdResult = createWorkspace(newPhoneProfileName, isManaged = false)
 
         return createdResult.mapCatching { newProfile ->
             val refreshed = refreshProfiles().getOrDefault(emptyList())
@@ -620,7 +656,8 @@ class ProfileRepositoryImpl : ProfileRepository {
                 val runningStr = matcher.group(4)
 
                 val id = idStr.toIntOrNull() ?: continue
-                val flags = flagsStr.toIntOrNull(16) ?: flagsStr.toIntOrNull() ?: 0
+                // Use toLongOrNull(16) so 8-digit unsigned Samsung OEM flags (e.g. 80001030, 20001010) never overflow Int.MAX_VALUE
+                val flags = flagsStr.toLongOrNull(16)?.toInt() ?: flagsStr.toIntOrNull() ?: 0
                 val isRunning = runningStr?.equals("running", ignoreCase = true) == true || id == 0
                 val profileType = UserProfile.resolveType(id, name, flags)
 

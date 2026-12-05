@@ -82,8 +82,20 @@ object CrossProfileResetBridge {
             val line = reader.readLine()?.trim().orEmpty()
             if (line.startsWith("RESET_FROM_SECONDARY:")) {
                 val requestedUid = line.substringAfter("RESET_FROM_SECONDARY:").trim().toIntOrNull()
+                val repo = ProfileRepositoryImpl()
+                val currentProfiles = repo.refreshProfiles().getOrDefault(emptyList())
+                val requestedProfile = requestedUid?.let { uid -> currentProfiles.find { it.id == uid } }
+                if (requestedProfile == null || !requestedProfile.isStandardSecondaryUser) {
+                    val label = requestedProfile?.type?.displayName ?: "profil non autorisé"
+                    writer.println(
+                        "ERR:Sécurité : Le reset profil est autorisé uniquement dans un Standard Secondary User (bloqué sur $label)."
+                    )
+                    writer.flush()
+                    return
+                }
+
                 writer.println(
-                    "OK:Destruction complète du profil actuel (UID ${requestedUid ?: "Secondaire"}) et création d'un NOUVEAU TÉLÉPHONE (nouvel UID, nouveau userkey ANDROID_ID/SSAID, nouveau KeyStore & stockage vierge)... Basculement automatique vers le nouveau profil dans quelques secondes !"
+                    "OK:Destruction complète du Standard Secondary User (UID ${requestedProfile.id}) et création d'un NOUVEAU TÉLÉPHONE (nouvel UID, nouveau userkey ANDROID_ID/SSAID, nouveau KeyStore & stockage vierge)... Basculement automatique vers le nouveau profil dans quelques secondes !"
                 )
                 writer.flush()
                 // Launch full destruction + brand-new user creation + auto-switch in User 0's persistent scope
@@ -91,7 +103,7 @@ object CrossProfileResetBridge {
                     kotlinx.coroutines.delay(600)
                     executeFullPhoneRenewal(
                         context = appContext,
-                        requestedUserId = requestedUid,
+                        requestedUserId = requestedProfile.id,
                         autoSwitchToNewUser = true
                     )
                 }
@@ -122,8 +134,7 @@ object CrossProfileResetBridge {
     /**
      * Executes full "New Phone" profile renewal (destroys old OS user via `pm remove-user` and creates
      * a brand-new OS user via `pm create-user` with a new `userId` and new `userkey` SSAID).
-     * When called from inside the secondary profile, routes via 127.0.0.1:10819 to User 0 and
-     * automatically switches the screen into the newly created profile once ready.
+     * Strictly restricted to Standard Secondary Users (never Work Profile, Secure Folder, or Dual Messenger).
      */
     suspend fun triggerResetFromAnyProfile(
         context: Context,
@@ -143,9 +154,9 @@ object CrossProfileResetBridge {
             )
         }
 
-        // 2. If we are inside the secondary profile, send RESET_FROM_SECONDARY over 127.0.0.1:10819 to User 0
-        //    so User 0 can destroy this secondary user (pm remove-user), create a brand-new OS user (pm create-user),
-        //    and switch the screen directly into the new user!
+        // 2. If we are inside a secondary profile, send RESET_FROM_SECONDARY over 127.0.0.1:10819 to User 0
+        //    so User 0 verifies it is a Standard Secondary User, destroys it (pm remove-user), creates a
+        //    brand-new Standard Secondary User (pm create-user), and switches the screen directly into the new user!
         return@withContext try {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), BRIDGE_PORT), 5000)
@@ -156,7 +167,7 @@ object CrossProfileResetBridge {
                 if (fromSecondary) {
                     writer.println("RESET_FROM_SECONDARY:${targetUid ?: myUserId}")
                 } else {
-                    writer.println("RESET:${targetUid ?: 10}")
+                    writer.println("RESET:${targetUid ?: ""}")
                 }
                 val response = reader.readLine().orEmpty()
                 if (response.startsWith("OK:")) {
@@ -196,32 +207,39 @@ object CrossProfileResetBridge {
         return runCatching {
             val repo = ProfileRepositoryImpl()
             val profiles = repo.refreshProfiles().getOrDefault(emptyList())
-            val secondaryProfiles = profiles.filter { !it.isOwner }
+            val standardSecondaryProfiles = profiles.filter { it.isStandardSecondaryUser }
 
-            val targetUid = requestedUserId?.takeIf { it != 0 }
-                ?: secondaryProfiles.firstOrNull {
-                    it.type != com.clonespace.app.data.model.ProfileType.MANAGED_WORK
-                }?.id
-                ?: secondaryProfiles.firstOrNull()?.id
+            val targetUid = if (requestedUserId != null && requestedUserId != 0) {
+                val matched = profiles.find { it.id == requestedUserId }
+                if (matched == null || !matched.isStandardSecondaryUser) {
+                    val label = matched?.type?.displayName ?: "profil non autorisé"
+                    throw IllegalStateException(
+                        "Sécurité : Le reset profil est réservé uniquement au Standard Secondary User (bloqué sur $label — UID $requestedUserId)."
+                    )
+                }
+                matched.id
+            } else {
+                standardSecondaryProfiles.firstOrNull()?.id
+            }
 
             val newProfile = if (targetUid != null) {
                 repo.resetProfileAsNew(targetUid, context).getOrThrow()
             } else {
                 val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
-                repo.createWorkspace("NewPhone-$randomSuffix", false).getOrThrow()
+                repo.createWorkspace("NewPhone-$randomSuffix", isManaged = false).getOrThrow()
             }
 
             val refreshedProfiles = repo.refreshProfiles().getOrDefault(emptyList())
-            // Apply full 15-vector New Phone Identity Shield (brand-new ANDROID_ID, GAID, Device/BT Name,
-            // Settings Hash, FontScale, Dual StatFs Disk Entropy, purged /data/local/tmp & Clipboard)
+            val standardOnly = refreshedProfiles.filter { it.isStandardSecondaryUser }.ifEmpty { listOf(newProfile) }
+            // Apply full 15-vector New Phone Identity Shield ONLY to Standard Secondary User(s)
             DeviceIdentityShieldManager.activateMaxIsolationFortress(
                 context = context,
-                profiles = refreshedProfiles,
+                profiles = standardOnly,
                 hardResetApps = false
             )
             PersonalVpnBridgeManager.refreshVpnStatus(context)
             if (PersonalVpnBridgeManager.state.value.isBridgeEnabled) {
-                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, refreshedProfiles)
+                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
             }
 
             if (autoSwitchToNewUser && newProfile.id != 0) {
@@ -231,7 +249,7 @@ object CrossProfileResetBridge {
             }
 
             val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
-            "Nouveau Téléphone '${newProfile.name}' créé (Nouvel UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore 100% vierges) !"
+            "Nouveau Téléphone '${newProfile.name}' créé (Standard Secondary User UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore 100% vierges) !"
         }
     }
 }

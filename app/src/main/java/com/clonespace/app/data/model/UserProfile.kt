@@ -46,10 +46,9 @@ data class UserProfile(
         private const val FLAG_SYSTEM = 0x00000800
         private const val FLAG_PROFILE = 0x00001000
 
-        // Samsung Knox / Secure Folder & Dual Messenger OEM bit masks (upper 16 bits)
+        // Samsung Knox / Secure Folder & Dual Messenger specific OEM bit masks
         private const val FLAG_SAMSUNG_DUAL_APP = 0x20000000
         private const val FLAG_SAMSUNG_KNOX_CONTAINER = 0x00080000
-        private const val FLAG_OEM_HIGH_BITS_MASK = -0x10000 // 0xFFFF0000
 
         // Common OEM clone & container IDs:
         // - Samsung Dual Messenger ("Double messagerie"): 95 (range 95..99)
@@ -112,13 +111,12 @@ data class UserProfile(
                 return ProfileType.SECURE_FOLDER
             }
 
-            // 3. Work Profile / Managed Profile / Private Space
-            // Note: Do NOT match FLAG_PROFILE (0x1000) alone here, because Samsung One UI uses
-            // android.os.usertype.profile.CLONE (flags 0x1010, WITHOUT FLAG_MANAGED_PROFILE 0x20)
-            // for Standard Secondary User since full.SECONDARY is restricted to 0 on Galaxy phones.
+            // 3. Work Profile / Managed Profile / System Private Space
+            // Note: Do NOT match FLAG_PROFILE (0x1000) or generic upper flag bits here, because Samsung One UI
+            // uses android.os.usertype.profile.CLONE (or Android 15 profile.PRIVATE) for Standard Secondary User
+            // since full.SECONDARY is locked to 0 on Galaxy phones.
             if ((flags and FLAG_MANAGED_PROFILE) != 0 ||
                 lowerType.contains("profile.managed") ||
-                lowerType.contains("profile.private") ||
                 lowerName.contains("work") ||
                 lowerName.contains("profil pro") ||
                 lowerName.contains("professionnel") ||
@@ -145,12 +143,7 @@ data class UserProfile(
                 return ProfileType.GUEST
             }
 
-            // 5. Any remaining proprietary OEM container with high-word flags (bits 16..31)
-            if ((flags and FLAG_OEM_HIGH_BITS_MASK) != 0) {
-                return ProfileType.OEM_CLONE
-            }
-
-            // 6. Standard Secondary User (full.SECONDARY on AOSP/Pixel/Xiaomi, or profile.CLONE on Samsung)
+            // 5. Standard Secondary User (full.SECONDARY on AOSP/Pixel/Xiaomi, or profile.CLONE / profile.PRIVATE on Samsung)
             return ProfileType.SECONDARY
         }
     }

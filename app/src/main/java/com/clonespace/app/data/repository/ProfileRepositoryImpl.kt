@@ -516,10 +516,8 @@ class ProfileRepositoryImpl : ProfileRepository {
             if (fullId != null) {
                 Result.success(fullId to fullRes.getOrNull().orEmpty())
             } else {
-                // 2. Fallback to android.os.usertype.profile.CLONE (REQUIRED on Samsung One UI Galaxy phones,
-                //    where Samsung locks full.SECONDARY maxAllowed=0 with ServiceSpecificException code 6,
-                //    while allowing profile.CLONE with isolated userkey SSAID, KeyStore & native Personal VPN!).
-                //    NEVER fall back to --managed (Work Profile).
+                // 2. Fallback to android.os.usertype.profile.CLONE (Samsung One UI Galaxy phones,
+                //    where full.SECONDARY is locked to 0 by Samsung).
                 val cloneRes = ShellCommander.execute(
                     "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\""
                 )
@@ -527,12 +525,32 @@ class ProfileRepositoryImpl : ProfileRepository {
                 if (cloneId != null) {
                     Result.success(cloneId to cloneRes.getOrNull().orEmpty())
                 } else {
-                    val errMsg = cloneRes.exceptionOrNull()?.message
-                        ?: cloneRes.getOrNull()
-                        ?: fullRes.exceptionOrNull()?.message
-                        ?: fullRes.getOrNull()
-                        ?: "Impossible de créer le Standard Secondary User."
-                    Result.failure(IllegalStateException(errMsg.trim()))
+                    // 3. Fallback to android.os.usertype.profile.PRIVATE (Android 15 / Samsung One UI 7:
+                    //    separate maxAllowed=1 slot when profile.CLONE is already taken by Samsung Double messagerie
+                    //    or another clone profile!). NEVER fall back to --managed (Work Profile).
+                    val privateRes = ShellCommander.execute(
+                        "pm create-user --profileOf 0 --user-type android.os.usertype.profile.PRIVATE \"$sanitizedName\""
+                    )
+                    val privateId = extractCreatedUserId(privateRes.getOrNull())
+                    if (privateId != null) {
+                        Result.success(privateId to privateRes.getOrNull().orEmpty())
+                    } else {
+                        val existing = _profilesFlow.value.filter { !it.isOwner }
+                        val existingSummary = existing.joinToString(", ") { "${it.name} (UID ${it.id}, ${it.type.badge})" }
+                        val rawErr = cloneRes.exceptionOrNull()?.message
+                            ?: cloneRes.getOrNull()
+                            ?: privateRes.exceptionOrNull()?.message
+                            ?: privateRes.getOrNull()
+                            ?: "Limite de profils atteinte."
+                        val friendlyMsg = if (rawErr.contains("Maximum number", ignoreCase = true) || rawErr.contains("code 6", ignoreCase = true)) {
+                            "Limite Samsung atteinte (max 1 profil Clone autorisé). Profils existants : [$existingSummary]. " +
+                                "Si un profil Clone existe déjà, utilisez 'Renouveler Standard Secondary User' ou supprimez l'ancien profil ; " +
+                                "si Double messagerie (UID 95) occupe le slot Clone, désactivez Double messagerie dans Paramètres Samsung."
+                        } else {
+                            rawErr.trim()
+                        }
+                        Result.failure(IllegalStateException(friendlyMsg))
+                    }
                 }
             }
         }

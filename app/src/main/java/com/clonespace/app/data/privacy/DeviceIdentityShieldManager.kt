@@ -572,14 +572,11 @@ object DeviceIdentityShieldManager {
                 )
             }
 
-            // 3. DisplayMetrics (font_scale / animation scales) & Dual Disk Space (StatFs /data + /storage/emulated/<id>) Entropy
+            // 3. DisplayMetrics (font_scale / animation scales) & Disk Space (StatFs /data) Entropy
             if (currentState.spoofDisplayAndDiskEntropy) {
                 val animScale1 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
                 val animScale2 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
                 val entropyBytes = randomEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
-                val extEntropyBytes = randomExtEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
-                val photoBytes1 = 180000 + secureRandom.nextInt(420000)
-                val photoBytes2 = 180000 + secureRandom.nextInt(420000)
 
                 ShellCommander.execute(
                     "settings put --user $profileId system font_scale $chosenFontScale ; " +
@@ -587,12 +584,7 @@ object DeviceIdentityShieldManager {
                     "settings put --user $profileId global transition_animation_scale $animScale2 ; " +
                     "settings put --user $profileId global animator_duration_scale $animScale1 ; " +
                     "truncate -s $entropyBytes /data/local/tmp/.clonespace_entropy_$profileId 2>/dev/null || " +
-                    "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=$randomEntropyMb 2>/dev/null || true ; " +
-                    "mkdir -p /storage/emulated/$profileId/DCIM/.thumbnails /storage/emulated/$profileId/Pictures 2>/dev/null || true ; " +
-                    "rm -f /storage/emulated/$profileId/DCIM/.thumbnails/.thumbdata_* /storage/emulated/$profileId/Pictures/IMG_*.jpg 2>/dev/null || true ; " +
-                    "truncate -s $extEntropyBytes /storage/emulated/$profileId/DCIM/.thumbnails/.thumbdata_$shortHex4 2>/dev/null || true ; " +
-                    "truncate -s $photoBytes1 /storage/emulated/$profileId/Pictures/IMG_${shortHex4}_01.jpg 2>/dev/null || true ; " +
-                    "truncate -s $photoBytes2 /storage/emulated/$profileId/Pictures/IMG_${shortHex4}_02.jpg 2>/dev/null || true"
+                    "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=$randomEntropyMb 2>/dev/null || true"
                 )
             }
 

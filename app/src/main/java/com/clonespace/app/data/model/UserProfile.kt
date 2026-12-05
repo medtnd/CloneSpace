@@ -20,12 +20,16 @@ data class UserProfile(
     val isOwner: Boolean get() = id == 0
 
     /**
-     * Strictly true ONLY for a Standard Secondary User (android.os.usertype.full.SECONDARY).
-     * Always false for Owner (0), Work Profile, Samsung Secure Folder (Dossier sécurisé),
-     * Samsung Dual Messenger (Double messagerie), OEM Dual/Clone Apps, Private Space, and Guest.
+     * Strictly true ONLY for a Standard Secondary User (full.SECONDARY on AOSP/Pixel/Xiaomi,
+     * or profile.CLONE on Samsung One UI where full.SECONDARY is locked to 0).
+     * Always false for Owner (0), Work Profile (FLAG_MANAGED_PROFILE), Samsung Secure Folder
+     * (Dossier sécurisé), Samsung Dual Messenger (Double messagerie), OEM Dual Apps, Private Space, and Guest.
      */
     val isStandardSecondaryUser: Boolean
         get() = type == ProfileType.SECONDARY && id > 0 && !isOwner
+
+    val isProfileOfOwner: Boolean
+        get() = (flags and FLAG_PROFILE) != 0
 
     companion object {
         private const val FLAG_PRIMARY = 0x00000001
@@ -55,26 +59,33 @@ data class UserProfile(
         private const val OEM_DUAL_APP_USER_ID = 999
         private const val HUAWEI_APP_TWIN_USER_ID = 128
 
-        fun resolveType(id: Int, name: String, flags: Int): ProfileType {
+        fun resolveType(
+            id: Int,
+            name: String,
+            flags: Int,
+            userType: String? = null
+        ): ProfileType {
             if (id == 0) return ProfileType.OWNER_SYSTEM
 
             val lowerName = name.lowercase()
+            val lowerType = userType?.lowercase().orEmpty()
 
             // 1. Samsung Dual Messenger ("Double messagerie") & OEM Dual/Clone Apps
             if (id in 95..99 ||
                 id == OEM_DUAL_APP_USER_ID ||
                 id == HUAWEI_APP_TWIN_USER_ID ||
                 (flags and FLAG_SAMSUNG_DUAL_APP) != 0 ||
+                lowerType.contains("dual") ||
                 lowerName.contains("dual") ||
                 lowerName.contains("double messagerie") ||
                 lowerName.contains("double_messagerie") ||
                 lowerName.contains("messagerie") ||
-                lowerName.contains("clone") ||
                 lowerName.contains("multiapp") ||
                 lowerName.contains("multi_app") ||
                 lowerName.contains("parallel") ||
                 lowerName.contains("twin") ||
-                lowerName.contains("xclone")
+                lowerName.contains("xclone") ||
+                lowerName.contains("app cloner")
             ) {
                 return ProfileType.OEM_CLONE
             }
@@ -82,6 +93,8 @@ data class UserProfile(
             // 2. Samsung Secure Folder ("Dossier sécurisé") / Knox Containers
             if (id in 100..199 ||
                 (flags and FLAG_SAMSUNG_KNOX_CONTAINER) != 0 ||
+                lowerType.contains("knox") ||
+                lowerType.contains("secure") ||
                 lowerName.contains("secure folder") ||
                 lowerName.contains("secure_folder") ||
                 lowerName.contains("securefolder") ||
@@ -99,9 +112,13 @@ data class UserProfile(
                 return ProfileType.SECURE_FOLDER
             }
 
-            // 3. Work Profile / Managed Profile / Private Space / Any FLAG_PROFILE sub-profile
+            // 3. Work Profile / Managed Profile / Private Space
+            // Note: Do NOT match FLAG_PROFILE (0x1000) alone here, because Samsung One UI uses
+            // android.os.usertype.profile.CLONE (flags 0x1010, WITHOUT FLAG_MANAGED_PROFILE 0x20)
+            // for Standard Secondary User since full.SECONDARY is restricted to 0 on Galaxy phones.
             if ((flags and FLAG_MANAGED_PROFILE) != 0 ||
-                (flags and FLAG_PROFILE) != 0 ||
+                lowerType.contains("profile.managed") ||
+                lowerType.contains("profile.private") ||
                 lowerName.contains("work") ||
                 lowerName.contains("profil pro") ||
                 lowerName.contains("professionnel") ||
@@ -120,6 +137,7 @@ data class UserProfile(
             if ((flags and FLAG_GUEST) != 0 ||
                 (flags and FLAG_RESTRICTED) != 0 ||
                 (flags and FLAG_DEMO) != 0 ||
+                lowerType.contains("guest") ||
                 lowerName.contains("guest") ||
                 lowerName.contains("invité") ||
                 lowerName.contains("invite")
@@ -132,7 +150,7 @@ data class UserProfile(
                 return ProfileType.OEM_CLONE
             }
 
-            // 6. Standard Secondary User (android.os.usertype.full.SECONDARY)
+            // 6. Standard Secondary User (full.SECONDARY on AOSP/Pixel/Xiaomi, or profile.CLONE on Samsung)
             return ProfileType.SECONDARY
         }
     }

@@ -291,7 +291,7 @@ fun DashboardScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Réinitialiser Standard Secondary User à Neuf (1-Clic)",
+                            text = "Renouveler Standard Secondary User (1-Clic)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White

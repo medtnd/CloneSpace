@@ -243,9 +243,12 @@ object CrossProfileResetBridge {
             }
 
             if (autoSwitchToNewUser && newProfile.id != 0) {
-                com.clonespace.app.data.shizuku.ShellCommander.execute(
+                val switchCmd = if (newProfile.isProfileOfOwner) {
+                    "am start-user -w ${newProfile.id} 2>/dev/null || true"
+                } else {
                     "am start-user -w ${newProfile.id} 2>/dev/null ; am switch-user ${newProfile.id} 2>/dev/null || true"
-                )
+                }
+                com.clonespace.app.data.shizuku.ShellCommander.execute(switchCmd)
             }
 
             val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]

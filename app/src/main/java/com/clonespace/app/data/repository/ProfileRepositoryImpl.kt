@@ -438,7 +438,8 @@ class ProfileRepositoryImpl : ProfileRepository {
     override suspend fun refreshProfiles(): Result<List<UserProfile>> {
         val result = ShellCommander.execute("pm list users")
         return result.mapCatching { output ->
-            val parsedList = parseProfiles(output)
+            val userTypesMap = fetchUserTypesFromDumpsys()
+            val parsedList = parseProfiles(output, userTypesMap)
             // Keep QuickResetProfileActivity disabled in User 0 (only Standard Secondary Users get the in-profile icon)
             ShellCommander.execute("pm disable-user --user 0 $QUICK_RESET_COMPONENT 2>/dev/null || true")
 
@@ -472,27 +473,71 @@ class ProfileRepositoryImpl : ProfileRepository {
         }
     }
 
+    private suspend fun fetchUserTypesFromDumpsys(): Map<Int, String> {
+        val map = mutableMapOf<Int, String>()
+        val dumpOut = ShellCommander.execute("dumpsys user 2>/dev/null | grep -E 'UserInfo\\{|Type:'")
+            .getOrNull().orEmpty()
+        var currentId: Int? = null
+        for (line in dumpOut.lineSequence()) {
+            val userMatcher = userInfoPattern.matcher(line)
+            if (userMatcher.find()) {
+                currentId = userMatcher.group(1)?.toIntOrNull()
+            } else if (currentId != null && line.contains("Type:")) {
+                val typeStr = line.substringAfter("Type:").trim()
+                if (typeStr.isNotEmpty()) {
+                    map[currentId] = typeStr
+                }
+            }
+        }
+        return map
+    }
+
+    private fun extractCreatedUserId(output: String?): Int? {
+        if (output.isNullOrBlank()) return null
+        val idMatch = Regex("""(?:created user id|user id)\s*(\d+)""", RegexOption.IGNORE_CASE)
+            .find(output)
+        return idMatch?.groupValues?.get(1)?.toIntOrNull()
+    }
+
     override suspend fun createWorkspace(name: String, isManaged: Boolean): Result<UserProfile> {
         val sanitizedName = name.replace("\"", "\\\"").trim()
-        val command = if (isManaged) {
-            "pm create-user --profileOf 0 --managed \"$sanitizedName\""
+
+        val creationResult: Result<Pair<Int, String>> = if (isManaged) {
+            ShellCommander.execute("pm create-user --profileOf 0 --managed \"$sanitizedName\"")
+                .mapCatching { out ->
+                    val id = extractCreatedUserId(out)
+                        ?: throw IllegalStateException("Could not parse user ID from output: $out")
+                    id to out
+                }
         } else {
-            // IMPORTANT: Create a TRUE isolated full.SECONDARY user (NOT android.os.usertype.profile.CLONE,
-            // because CLONE profiles share /sdcard, MediaStore, and parent Settings.Secure with User 0!).
-            // A full.SECONDARY user has 100% isolated /storage/emulated/<id>, MediaStore, Settings, KeyStore & userkey SSAID.
-            "pm create-user \"$sanitizedName\" || " +
-                "pm create-user --user-type android.os.usertype.full.SECONDARY \"$sanitizedName\" || " +
-                "pm create-user --profileOf 0 --managed \"$sanitizedName\""
+            // 1. Try full.SECONDARY first (works on Pixel/AOSP/Xiaomi/OnePlus with multi-user enabled)
+            val fullRes = ShellCommander.execute("pm create-user \"$sanitizedName\"")
+            val fullId = extractCreatedUserId(fullRes.getOrNull())
+            if (fullId != null) {
+                Result.success(fullId to fullRes.getOrNull().orEmpty())
+            } else {
+                // 2. Fallback to android.os.usertype.profile.CLONE (REQUIRED on Samsung One UI Galaxy phones,
+                //    where Samsung locks full.SECONDARY maxAllowed=0 with ServiceSpecificException code 6,
+                //    while allowing profile.CLONE with isolated userkey SSAID, KeyStore & native Personal VPN!).
+                //    NEVER fall back to --managed (Work Profile).
+                val cloneRes = ShellCommander.execute(
+                    "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\""
+                )
+                val cloneId = extractCreatedUserId(cloneRes.getOrNull())
+                if (cloneId != null) {
+                    Result.success(cloneId to cloneRes.getOrNull().orEmpty())
+                } else {
+                    val errMsg = cloneRes.exceptionOrNull()?.message
+                        ?: cloneRes.getOrNull()
+                        ?: fullRes.exceptionOrNull()?.message
+                        ?: fullRes.getOrNull()
+                        ?: "Impossible de créer le Standard Secondary User."
+                    Result.failure(IllegalStateException(errMsg.trim()))
+                }
+            }
         }
 
-        val result = ShellCommander.execute(command)
-        return result.mapCatching { output ->
-            // Output usually: "Success: created user id 10" or similar
-            val idMatch = Regex("""(?:created user id|user id)\s*(\d+)""", RegexOption.IGNORE_CASE)
-                .find(output)
-            val newUserId = idMatch?.groupValues?.get(1)?.toIntOrNull()
-                ?: throw IllegalStateException("Could not parse user ID from output: $output")
-
+        return creationResult.mapCatching { (newUserId, _) ->
             // 1. Start user, unlock in background, disable quiet mode, disable Google Block Store backup, and set user_setup_complete=1
             ShellCommander.execute(
                 "am start-user -w $newUserId ; " +
@@ -521,7 +566,7 @@ class ProfileRepositoryImpl : ProfileRepository {
                 ?: UserProfile(
                     id = newUserId,
                     name = sanitizedName,
-                    flags = if (isManaged) 0x30 else 0,
+                    flags = if (isManaged) 0x30 else 0x1010,
                     type = if (isManaged) com.clonespace.app.data.model.ProfileType.MANAGED_WORK else com.clonespace.app.data.model.ProfileType.SECONDARY,
                     isRunning = true
                 )
@@ -557,6 +602,8 @@ class ProfileRepositoryImpl : ProfileRepository {
             return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be deleted."))
         }
 
+        val targetProfile = _profilesFlow.value.find { it.id == userId }
+
         // 1. Remove Recents task cards for this profile
         CloneLaunchActivity.removeAllCardsForUser(userId)
 
@@ -574,9 +621,14 @@ class ProfileRepositoryImpl : ProfileRepository {
             ShellCommander.execute(uninstallAllCmd)
         }
 
-        // 3. Switch foreground to User 0 if needed, then stop and completely remove the user profile from Android UserManager
+        // 3. Only switch foreground to User 0 if this was a full secondary user (not a profile of User 0)
+        val switchPrefix = if (targetProfile?.isProfileOfOwner == true) {
+            ""
+        } else {
+            "am switch-user 0 2>/dev/null || true ; "
+        }
         val result = ShellCommander.execute(
-            "am switch-user 0 2>/dev/null || true ; am stop-user -f $userId 2>/dev/null ; pm remove-user $userId"
+            "${switchPrefix}am stop-user -f $userId 2>/dev/null ; pm remove-user $userId"
         )
 
         return result.mapCatching {
@@ -589,18 +641,14 @@ class ProfileRepositoryImpl : ProfileRepository {
     }
 
     /**
-     * COMPLETELY RENEWS the secondary profile like a BRAND-NEW PHONE:
-     * Why simple app reset wasn't enough:
-     * - Android computes `Settings.Secure.ANDROID_ID` (SSAID) via `HMAC-SHA256(userkey, pkg + cert)` where `userkey`
-     *   is stored per OS user in `/data/system/users/<userId>/settings_ssaid.xml`. Keeping the same `userId`
-     *   always regenerates the EXACT SAME `ANDROID_ID`, same `UserManager` serial number, same Linux UID, and same `/data/user_de/<id>`!
-     * - Therefore, this method performs a FULL OS USER DESTRUCTION (`pm remove-user $userId`) followed by
-     *   creating a BRAND-NEW OS USER (`pm create-user`) with:
-     *   1. A brand-new `userId` (e.g. 10 -> 11 -> 12) & brand-new `UserManager` serial number
-     *   2. A brand-new 256-bit `userkey` in `settings_ssaid.xml` -> 100% brand-new `ANDROID_ID` (SSAID) for Rips by Triumph, Firefox & Play Store
-     *   3. A brand-new hardware `keystore2` UID partition (`newUserId * 100000`)
-     *   4. A brand-new isolated `/storage/emulated/<newUserId>` & `MediaStore` database
-     *   5. Only Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, and CloneSpace installed.
+     * COMPLETELY RENEWS the Standard Secondary User like a BRAND-NEW PHONE:
+     * 1. Completely destroys the old OS user (`pm remove-user $userId`), wiping `/data/system/users/<id>/settings_ssaid.xml`
+     *    (its 256-bit `userkey` master key), hardware `keystore2` partition, `/data/user/<id>`, and `/data/user_de/<id>`.
+     * 2. Purges external storage tracking directories for Rips by Triumph & Firefox and `/data/local/tmp`.
+     * 3. Polls `pm list users` until `UserManagerService` finishes asynchronously releasing the `maxAllowed=1` slot
+     *    (prevents Samsung One UI `code 6: Maximum number of that type already exists`).
+     * 4. Creates a brand-new Standard Secondary User (`full.SECONDARY` or Samsung `profile.CLONE`) with a brand-new
+     *    `userId`, brand-new 256-bit `userkey` -> 100% brand-new `ANDROID_ID` (SSAID) for Rips by Triumph, Firefox & Play Store.
      */
     override suspend fun resetProfileAsNew(userId: Int, context: Context?): Result<UserProfile> {
         if (userId == 0) {
@@ -621,18 +669,39 @@ class ProfileRepositoryImpl : ProfileRepository {
         val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
         val newPhoneProfileName = "NewPhone-$randomSuffix"
 
-        // 1. Completely destroy the old OS user (wipes /data/system/users/<userId>/settings_ssaid.xml userkey,
-        //    keystore2 keys, /data/user/<userId>, /data/user_de/<userId>, /storage/emulated/<userId>, accounts_ce.db)
+        // 1. Purge external storage tracking leftovers for Rips by Triumph & Firefox before destroying the user
+        val dynamicTargets = discoverFirefoxAndRipsPackagesFromUser0()
+        val extCleanCmds = dynamicTargets.map { pkg ->
+            "rm -rf /storage/emulated/$userId/Android/data/$pkg /storage/emulated/$userId/Android/media/$pkg 2>/dev/null || true"
+        } + listOf("rm -rf /data/local/tmp/* /data/local/tmp/.* 2>/dev/null || true")
+        ShellCommander.execute(extCleanCmds.joinToString(" ; "))
+
+        // 2. Completely destroy the old OS user
         deleteProfile(userId)
 
-        // 2. Also remove any leftover/half-deleted trace of the same userId if it still exists
-        val remainingSecondary = refreshProfiles().getOrDefault(emptyList()).filter { it.isStandardSecondaryUser && it.id == userId }
-        for (leftover in remainingSecondary) {
-            ShellCommander.execute("am stop-user -f ${leftover.id} 2>/dev/null ; pm remove-user ${leftover.id} 2>/dev/null || true")
+        // 3. Wait/poll until UserManagerService completely releases the user slot (Samsung profile.CLONE has maxAllowed=1
+        //    and removes user directories asynchronously over ~0.5-3 seconds after pm remove-user returns!)
+        for (attempt in 1..15) {
+            val rawUsers = ShellCommander.execute("pm list users").getOrNull().orEmpty()
+            val stillPresent = rawUsers.lines().any { line ->
+                line.contains("UserInfo{$userId:")
+            }
+            if (!stillPresent) break
+            if (attempt == 4 || attempt == 9) {
+                ShellCommander.execute("am stop-user -f $userId 2>/dev/null ; pm remove-user $userId 2>/dev/null || true")
+            }
+            kotlinx.coroutines.delay(400)
         }
 
-        // 3. Create a brand-new Standard Secondary User from scratch (new userId, new userkey/SSAID, new KeyStore UID namespace, new storage)
-        val createdResult = createWorkspace(newPhoneProfileName, isManaged = false)
+        // 4. Create a brand-new Standard Secondary User (retry once after 1.8s if Samsung slot release is still finalizing)
+        var createdResult = createWorkspace(newPhoneProfileName, isManaged = false)
+        if (createdResult.isFailure) {
+            val err = createdResult.exceptionOrNull()?.message.orEmpty()
+            if (err.contains("Maximum number", ignoreCase = true) || err.contains("code 6", ignoreCase = true)) {
+                kotlinx.coroutines.delay(1800)
+                createdResult = createWorkspace(newPhoneProfileName, isManaged = false)
+            }
+        }
 
         return createdResult.mapCatching { newProfile ->
             val refreshed = refreshProfiles().getOrDefault(emptyList())
@@ -642,7 +711,10 @@ class ProfileRepositoryImpl : ProfileRepository {
         }
     }
 
-    private fun parseProfiles(output: String): List<UserProfile> {
+    private fun parseProfiles(
+        output: String,
+        userTypesMap: Map<Int, String> = emptyMap()
+    ): List<UserProfile> {
         val profiles = mutableListOf<UserProfile>()
         val lines = output.lines()
 
@@ -659,7 +731,7 @@ class ProfileRepositoryImpl : ProfileRepository {
                 // Use toLongOrNull(16) so 8-digit unsigned Samsung OEM flags (e.g. 80001030, 20001010) never overflow Int.MAX_VALUE
                 val flags = flagsStr.toLongOrNull(16)?.toInt() ?: flagsStr.toIntOrNull() ?: 0
                 val isRunning = runningStr?.equals("running", ignoreCase = true) == true || id == 0
-                val profileType = UserProfile.resolveType(id, name, flags)
+                val profileType = UserProfile.resolveType(id, name, flags, userTypesMap[id])
 
                 profiles.add(
                     UserProfile(

@@ -21,6 +21,8 @@ import com.clonespace.app.domain.usecase.GetInstalledAppsUseCase
 import com.clonespace.app.domain.usecase.GetProfilesUseCase
 import com.clonespace.app.domain.usecase.LaunchClonedAppUseCase
 import com.clonespace.app.domain.usecase.ManageProfileStateUseCase
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -174,18 +176,22 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             _isLoading.value = true
             com.clonespace.app.data.service.CrossProfileResetBridge.startBridgeServerIfOwner(context.applicationContext)
-            PersonalVpnBridgeManager.refreshVpnStatus(context)
-            DeviceIdentityShieldManager.inspectLocalIdentity(context)
-            getProfilesUseCase().onSuccess { profs ->
-                getInstalledAppsUseCase(context, profs, _includeSystemApps.value)
-                if (vpnState.value.isBridgeEnabled) {
-                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profs)
-                }
-                // Do NOT call applyShieldToAllSecondaryProfiles on passive refresh so running games like Rips by Triumph are never interrupted
-                DeviceIdentityShieldManager.verifyCrossProfileFingerprint(context, profs)
-            }.onFailure { err ->
-                if (!com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
-                    _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+            coroutineScope {
+                val vpnDeferred = async { PersonalVpnBridgeManager.refreshVpnStatus(context) }
+                val idDeferred = async { DeviceIdentityShieldManager.inspectLocalIdentity(context) }
+                val profilesResult = getProfilesUseCase()
+                vpnDeferred.await()
+                idDeferred.await()
+
+                profilesResult.onSuccess { profs ->
+                    getInstalledAppsUseCase(context, profs, _includeSystemApps.value)
+                    if (vpnState.value.isBridgeEnabled) {
+                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profs)
+                    }
+                }.onFailure { err ->
+                    if (!com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
+                        _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+                    }
                 }
             }
             _isLoading.value = false
@@ -505,25 +511,36 @@ class MainViewModel : ViewModel() {
             }
 
             result.onSuccess { newProfile ->
-                val standardOnly = profiles.value.filter { it.isStandardSecondaryUser }.ifEmpty { listOf(newProfile) }
-                // Apply Maximum Isolation Fortress ONLY to Standard Secondary User(s)
-                DeviceIdentityShieldManager.activateMaxIsolationFortress(
-                    context = context,
-                    profiles = standardOnly,
-                    hardResetApps = false
-                )
-                // Refresh and apply Direct VPN coverage without tunnel
-                PersonalVpnBridgeManager.refreshVpnStatus(context)
-                if (vpnState.value.isBridgeEnabled) {
-                    PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+                val standardOnly = listOf(newProfile)
+                // Apply Maximum Isolation Fortress and Direct VPN coverage concurrently
+                coroutineScope {
+                    val shieldJob = async {
+                        DeviceIdentityShieldManager.activateMaxIsolationFortress(
+                            context = context,
+                            profiles = standardOnly,
+                            hardResetApps = false,
+                            runLiveVerification = false
+                        )
+                    }
+                    val vpnJob = async {
+                        PersonalVpnBridgeManager.refreshVpnStatus(context)
+                        if (vpnState.value.isBridgeEnabled) {
+                            PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+                        }
+                    }
+                    shieldJob.await()
+                    vpnJob.await()
                 }
                 if (_selectedProfileFilter.value != null && _selectedProfileFilter.value != 0) {
                     _selectedProfileFilter.value = newProfile.id
                 }
-                refreshApps(context)
                 val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
                 _snackbarMessage.value =
                     "Nouveau Téléphone '${newProfile.name}' créé (Standard Secondary User UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
+                // Refresh 300+ app list in background without delaying reset completion!
+                viewModelScope.launch {
+                    getInstalledAppsUseCase(context, profiles.value, _includeSystemApps.value)
+                }
             }.onFailure { err ->
                 _snackbarMessage.value = "Erreur renouvellement du profil : ${err.message}"
             }

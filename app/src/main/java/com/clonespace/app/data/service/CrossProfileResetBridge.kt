@@ -17,6 +17,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,7 +85,7 @@ object CrossProfileResetBridge {
             if (line.startsWith("RESET_FROM_SECONDARY:")) {
                 val requestedUid = line.substringAfter("RESET_FROM_SECONDARY:").trim().toIntOrNull()
                 val repo = ProfileRepositoryImpl()
-                val currentProfiles = repo.refreshProfiles().getOrDefault(emptyList())
+                val currentProfiles = repo.refreshProfilesInternal(syncComponents = false).getOrDefault(emptyList())
                 val requestedProfile = requestedUid?.let { uid -> currentProfiles.find { it.id == uid } }
                 if (requestedProfile == null || !requestedProfile.isStandardSecondaryUser) {
                     val label = requestedProfile?.type?.displayName ?: "profil non autorisé"
@@ -100,11 +102,12 @@ object CrossProfileResetBridge {
                 writer.flush()
                 // Launch full destruction + brand-new user creation + auto-switch in User 0's persistent scope
                 scope.launch {
-                    kotlinx.coroutines.delay(600)
+                    kotlinx.coroutines.delay(150)
                     executeFullPhoneRenewal(
                         context = appContext,
                         requestedUserId = requestedProfile.id,
-                        autoSwitchToNewUser = true
+                        autoSwitchToNewUser = true,
+                        existingRepo = repo
                     )
                 }
             } else if (line.startsWith("RESET:")) {
@@ -202,24 +205,28 @@ object CrossProfileResetBridge {
     suspend fun executeFullPhoneRenewal(
         context: Context,
         requestedUserId: Int?,
-        autoSwitchToNewUser: Boolean = false
+        autoSwitchToNewUser: Boolean = false,
+        existingRepo: ProfileRepositoryImpl? = null
     ): Result<String> {
         return runCatching {
-            val repo = ProfileRepositoryImpl()
-            val profiles = repo.refreshProfiles().getOrDefault(emptyList())
-            val standardSecondaryProfiles = profiles.filter { it.isStandardSecondaryUser }
-
-            val targetUid = if (requestedUserId != null && requestedUserId != 0) {
-                val matched = profiles.find { it.id == requestedUserId }
-                if (matched == null || !matched.isStandardSecondaryUser) {
-                    val label = matched?.type?.displayName ?: "profil non autorisé"
-                    throw IllegalStateException(
-                        "Sécurité : Le reset profil est réservé uniquement au Standard Secondary User (bloqué sur $label — UID $requestedUserId)."
-                    )
-                }
-                matched.id
+            val repo = existingRepo ?: ProfileRepositoryImpl()
+            val targetUid = if (existingRepo != null && requestedUserId != null && requestedUserId != 0) {
+                requestedUserId
             } else {
-                standardSecondaryProfiles.firstOrNull()?.id
+                val profiles = repo.refreshProfilesInternal(syncComponents = false).getOrDefault(emptyList())
+                val standardSecondaryProfiles = profiles.filter { it.isStandardSecondaryUser }
+                if (requestedUserId != null && requestedUserId != 0) {
+                    val matched = profiles.find { it.id == requestedUserId }
+                    if (matched == null || !matched.isStandardSecondaryUser) {
+                        val label = matched?.type?.displayName ?: "profil non autorisé"
+                        throw IllegalStateException(
+                            "Sécurité : Le reset profil est réservé uniquement au Standard Secondary User (bloqué sur $label — UID $requestedUserId)."
+                        )
+                    }
+                    matched.id
+                } else {
+                    standardSecondaryProfiles.firstOrNull()?.id
+                }
             }
 
             val newProfile = if (targetUid != null) {
@@ -229,26 +236,31 @@ object CrossProfileResetBridge {
                 repo.createWorkspace("NewPhone-$randomSuffix", isManaged = false).getOrThrow()
             }
 
-            val refreshedProfiles = repo.refreshProfiles().getOrDefault(emptyList())
-            val standardOnly = refreshedProfiles.filter { it.isStandardSecondaryUser }.ifEmpty { listOf(newProfile) }
-            // Apply full 15-vector New Phone Identity Shield ONLY to Standard Secondary User(s)
-            DeviceIdentityShieldManager.activateMaxIsolationFortress(
-                context = context,
-                profiles = standardOnly,
-                hardResetApps = false
-            )
-            PersonalVpnBridgeManager.refreshVpnStatus(context)
-            if (PersonalVpnBridgeManager.state.value.isBridgeEnabled) {
-                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+            val standardOnly = listOf(newProfile)
+            // Apply full 15-vector New Phone Identity Shield and Direct VPN bridge concurrently
+            coroutineScope {
+                val shieldJob = async {
+                    DeviceIdentityShieldManager.activateMaxIsolationFortress(
+                        context = context,
+                        profiles = standardOnly,
+                        hardResetApps = false,
+                        runLiveVerification = false
+                    )
+                }
+                val vpnJob = async {
+                    PersonalVpnBridgeManager.refreshVpnStatus(context)
+                    if (PersonalVpnBridgeManager.state.value.isBridgeEnabled) {
+                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+                    }
+                }
+                shieldJob.await()
+                vpnJob.await()
             }
 
-            if (autoSwitchToNewUser && newProfile.id != 0) {
-                val switchCmd = if (newProfile.isProfileOfOwner) {
-                    "am start-user -w ${newProfile.id} 2>/dev/null || true"
-                } else {
-                    "am start-user -w ${newProfile.id} 2>/dev/null ; am switch-user ${newProfile.id} 2>/dev/null || true"
-                }
-                com.clonespace.app.data.shizuku.ShellCommander.execute(switchCmd)
+            if (autoSwitchToNewUser && newProfile.id != 0 && !newProfile.isProfileOfOwner) {
+                com.clonespace.app.data.shizuku.ShellCommander.execute(
+                    "am switch-user ${newProfile.id} >/dev/null 2>&1 || true"
+                )
             }
 
             val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]

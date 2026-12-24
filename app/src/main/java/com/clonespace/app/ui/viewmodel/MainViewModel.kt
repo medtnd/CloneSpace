@@ -178,19 +178,19 @@ class MainViewModel : ViewModel() {
             com.clonespace.app.data.service.CrossProfileResetBridge.startBridgeServerIfOwner(context.applicationContext)
             coroutineScope {
                 val vpnDeferred = async { PersonalVpnBridgeManager.refreshVpnStatus(context) }
-                val idDeferred = async { DeviceIdentityShieldManager.inspectLocalIdentity(context) }
                 val profilesResult = getProfilesUseCase()
                 vpnDeferred.await()
-                idDeferred.await()
 
                 profilesResult.onSuccess { profs ->
-                    getInstalledAppsUseCase(context, profs, _includeSystemApps.value)
                     if (vpnState.value.isBridgeEnabled) {
-                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profs)
+                        val standardOnly = profs.filter { it.isStandardSecondaryUser }
+                        if (standardOnly.isNotEmpty()) {
+                            PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+                        }
                     }
                 }.onFailure { err ->
                     if (!com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
-                        _snackbarMessage.value = "Failed to list profiles: ${err.message}"
+                        _snackbarMessage.value = "Impossible de lister les profils : ${err.message}"
                     }
                 }
             }
@@ -402,24 +402,36 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun createWorkspace(context: Context, name: String, isManaged: Boolean) {
+    fun createWorkspace(context: Context, name: String, isManaged: Boolean = false) {
         viewModelScope.launch {
             _isLoading.value = true
-            createProfileUseCase(name, isManaged)
-                .onSuccess {
-                    PersonalVpnBridgeManager.refreshVpnStatus(context)
-                    if (vpnState.value.isBridgeEnabled) {
-                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, profiles.value)
+            _snackbarMessage.value = "Création du Standard Secondary User et blocage des apps inutiles..."
+            createProfileUseCase(name, false)
+                .onSuccess { newProfile ->
+                    val standardOnly = listOf(newProfile)
+                    coroutineScope {
+                        val shieldJob = async {
+                            DeviceIdentityShieldManager.activateMaxIsolationFortress(
+                                context = context,
+                                profiles = standardOnly,
+                                hardResetApps = false,
+                                runLiveVerification = false
+                            )
+                        }
+                        val vpnJob = async {
+                            PersonalVpnBridgeManager.refreshVpnStatus(context)
+                            if (vpnState.value.isBridgeEnabled) {
+                                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
+                            }
+                        }
+                        shieldJob.await()
+                        vpnJob.await()
                     }
-                    _snackbarMessage.value = if (!isManaged) {
-                        "Profil '${it.name}' créé (UID ${it.id}) • VPN Direct Sans Tunnel actif & icônes parasites bloquées"
-                    } else {
-                        "Workspace '${it.name}' created and started (UID ${it.id})"
-                    }
-                    refreshApps(context)
+                    _snackbarMessage.value =
+                        "Standard Secondary User « ${newProfile.name} » créé (UID ${newProfile.id}) • Apps inutiles retirées avant le démarrage."
                 }
                 .onFailure {
-                    _snackbarMessage.value = "Failed to create workspace: ${it.message}"
+                    _snackbarMessage.value = "Erreur création : ${it.message}"
                 }
             _isLoading.value = false
         }
@@ -457,14 +469,13 @@ class MainViewModel : ViewModel() {
                     val activeIds = profiles.value.map { it.id }.filter { it != userId }.toSet()
                     ProfileRepositoryImpl.purgeGhostLauncherIcons(context, activeIds)
                     _snackbarMessage.value =
-                        "Profil (UID $userId) supprimé et toutes ses icônes ont été nettoyées de l'écran d'accueil."
+                        "Profil (UID $userId) supprimé et icônes nettoyées."
                     if (_selectedProfileFilter.value == userId) {
                         _selectedProfileFilter.value = null
                     }
-                    refreshApps(context)
                 }
                 .onFailure {
-                    _snackbarMessage.value = "Error deleting profile: ${it.message}"
+                    _snackbarMessage.value = "Erreur suppression : ${it.message}"
                 }
             _isLoading.value = false
         }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.core.content.pm.ShortcutManagerCompat
 import com.clonespace.app.CloneLaunchActivity
+import com.clonespace.app.data.model.ProfileType
 import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.data.shizuku.ShellCommander
 import java.util.regex.Pattern
@@ -28,7 +29,7 @@ class ProfileRepositoryImpl : ProfileRepository {
         @Volatile
         private var preferredSecondaryStrategy: String? = null
 
-        // Core non-launcher system services required for Android, WebView, Games & Google Play Store to operate without crashes
+        // Core non-launcher system services required for Android, Keyboard, WebView, Games & Play Store to operate without crashes
         private val ESSENTIAL_CORE_PACKAGES = setOf(
             "android",
             "com.android.systemui",
@@ -50,6 +51,9 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.google.android.providers.media.module",
             "com.android.externalstorage",
             "com.android.mtp",
+            "com.samsung.android.honeyboard",
+            "com.google.android.inputmethod.latin",
+            "com.google.android.configupdater",
             "com.aistudio.clonespace.vqxkpl",
             "com.clonespace.app"
         )
@@ -60,7 +64,7 @@ class ProfileRepositoryImpl : ProfileRepository {
 
         // The ONLY user-facing apps desired after profile creation:
         // Play Store, Mes fichiers, Galerie, Firefox, and Rips by Triumph.
-        // Note: CloneSpace + QuickResetProfileActivity are added ONLY for Standard Secondary Users (never Work Profile, Secure Folder, or Dual Messenger).
+        // Note: CloneSpace + QuickResetProfileActivity are added ONLY for Standard Secondary Users.
         private val DESIRED_STARTER_APPS = listOf(
             // 1. Google Play Store
             "com.android.vending",
@@ -98,14 +102,13 @@ class ProfileRepositoryImpl : ProfileRepository {
         /**
          * Dynamically discovers the exact package names of "Rips by Triumph" and "Firefox"
          * installed on the main profile (User 0) using an optional pre-fetched User 0 package set
-         * (to avoid redundant shell spawns) plus Android PackageManager app labels.
+         * plus Android PackageManager app labels.
          */
         suspend fun discoverFirefoxAndRipsPackagesFromUser0(
             preFetchedUser0Packages: Set<String>? = null
         ): Set<String> {
             val discovered = mutableSetOf<String>()
 
-            // 1. Check via User 0 package list (reuse pre-fetched set when available)
             val user0Packages: Sequence<String> = if (preFetchedUser0Packages != null) {
                 preFetchedUser0Packages.asSequence()
             } else {
@@ -128,7 +131,6 @@ class ProfileRepositoryImpl : ProfileRepository {
                 }
             }
 
-            // 2. Check via Android PackageManager app labels in User 0 (catches apps even if package name differs from label)
             try {
                 val appContext = Class.forName("android.app.ActivityThread")
                     .getMethod("currentApplication")
@@ -165,13 +167,16 @@ class ProfileRepositoryImpl : ProfileRepository {
             return discovered
         }
 
-        // Google bloatware & auto-provisioning packages that try to install/enable Google apps automatically
-        private val GOOGLE_AUTO_INSTALL_AND_BLOAT_PACKAGES = listOf(
+        // Google, Samsung, and OEM bloatware / auto-installers stripped BEFORE the new user boots
+        // so they never launch, never download extra apps, and never appear on the Home Screen.
+        private val AUTO_INSTALL_AND_BLOAT_PACKAGES = listOf(
+            // Auto-provisioning & silent installers (Google)
             "com.google.android.partnersetup",
             "com.google.android.onetimeinitializer",
             "com.google.android.apps.restore",
             "com.google.android.setupwizard",
             "com.android.managedprovisioning",
+            // Google suite bloat
             "com.google.android.gm",
             "com.google.android.youtube",
             "com.google.android.apps.youtube.music",
@@ -205,7 +210,28 @@ class ProfileRepositoryImpl : ProfileRepository {
             "com.google.android.apps.translate",
             "com.google.android.apps.chromecast.app",
             "com.google.android.apps.subscriptions.red",
-            "com.google.android.apps.nbu.files"
+            "com.google.android.apps.nbu.files",
+            // Samsung auto-installers & preloaded bloat (only removed inside the secondary user)
+            "com.sec.android.app.samsungapps",
+            "com.samsung.android.app.omcagent",
+            "com.samsung.android.app.spage",
+            "com.samsung.android.game.gamehome",
+            "com.samsung.android.aremoji",
+            "com.samsung.android.bixby.agent",
+            "com.samsung.android.app.tips",
+            "com.samsung.android.app.watchmanager",
+            "com.samsung.android.oneconnect",
+            "com.samsung.android.scloud",
+            "com.samsung.android.mobileservice",
+            "com.dti.samsung",
+            "com.aura.oobe.samsung",
+            // Partner / Meta / Microsoft preloads
+            "com.facebook.appmanager",
+            "com.facebook.services",
+            "com.facebook.system",
+            "com.microsoft.appmanager",
+            "com.microsoft.office.officehubrow",
+            "com.netflix.partner.activation"
         )
 
         private val KNOWN_LAUNCHERS = listOf(
@@ -251,91 +277,81 @@ class ProfileRepositoryImpl : ProfileRepository {
             return packages
         }
 
-        /**
-         * Queries all packages with a MAIN/LAUNCHER icon or third-party install in the given user profile
-         * in ONE single batched shell call.
-         */
-        suspend fun getLauncherVisiblePackagesInProfile(userId: Int): Set<String> {
-            val probeOut = ShellCommander.execute(
-                "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --user $userId 2>/dev/null ; " +
-                    "echo '===TP===' ; " +
-                    "cmd package list packages -3 --user $userId 2>/dev/null"
-            ).getOrNull().orEmpty()
-
-            val parts = probeOut.split("===TP===")
-            val launcherSection = parts.getOrElse(0) { "" }
-            val thirdPartySection = parts.getOrElse(1) { "" }
-            return parseLauncherActivityPackages(launcherSection) + parsePackageList(thirdPartySection)
+        private fun isProtectedSystemPackage(pkg: String, allowedSet: Set<String>): Boolean {
+            return allowedSet.contains(pkg) ||
+                pkg.startsWith("com.aistudio.clonespace") ||
+                pkg == "com.clonespace.app" ||
+                pkg.startsWith("com.google.android.overlay") ||
+                pkg.startsWith("com.google.android.modulemetadata") ||
+                pkg.startsWith("com.google.android.networkstack") ||
+                pkg.startsWith("com.google.android.captiveportallogin") ||
+                pkg.startsWith("com.google.android.trichrome") ||
+                pkg.startsWith("com.google.android.webview") ||
+                pkg.startsWith("com.google.android.ext.") ||
+                pkg.startsWith("com.google.android.inputmethod") ||
+                pkg.contains("honeyboard")
         }
 
         /**
-         * Configures a newly created profile in high-speed parallel batches so that:
-         * 1. Automatic Google suite installation & pre-installed bloatware launcher apps that actually
-         *    exist in the profile are uninstalled/disabled in parallel.
-         * 2. ONLY Google Play Store, Mes fichiers (My Files), Galerie (Gallery), Firefox, Rips by Triumph,
-         *    and (ONLY for Standard Secondary Users) CloneSpace Reset icon are installed/enabled from User 0.
-         * 3. WebView/Trichrome and anti-kill protections are applied so Rips by Triumph never closes by itself.
-         * 4. Optionally clears GMS/GSF/Play Store in parallel right after Play Store is ensured installed.
+         * Strips all unwanted pre-populated apps & auto-installers from the newly created
+         * Standard Secondary User BEFORE `am start-user` ever executes.
+         *
+         * Note: Without root, Android's read-only system XML (`/system/etc/sysconfig`) cannot be edited,
+         * so PackageManager marks default system apps when `pm create-user` runs. By uninstalling them
+         * and disabling setup/auto-installer packages BEFORE the user starts for the first time,
+         * those apps never boot, never sync/download anything, and never appear on the Home Screen.
          */
-        suspend fun configureMinimalStarterAppsForProfile(
+        suspend fun stripBloatAndConfigureBeforeStart(
             userId: Int,
-            isStandardSecondaryUser: Boolean = true,
-            clearGoogleServices: Boolean = false
+            clearGoogleServices: Boolean = true
         ) {
             if (userId == 0) return
 
-            // 1. Single batched probe: User 0 packages + New User packages + New User launcher activities
+            // Query User 0 packages, User 0 launcher activities (always reliable even before new user boots!),
+            // and the exact package list pre-marked for the newly created user — all in ONE shell spawn.
             val probeOut = ShellCommander.execute(
                 "echo '===U0===' ; cmd package list packages --user 0 2>/dev/null ; " +
-                    "echo '===UN===' ; cmd package list packages --user $userId 2>/dev/null ; " +
-                    "echo '===LAUNCH===' ; cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --user $userId 2>/dev/null"
+                    "echo '===U0LAUNCH===' ; cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER --user 0 2>/dev/null ; " +
+                    "echo '===UN===' ; cmd package list packages --user $userId 2>/dev/null"
             ).getOrNull().orEmpty()
 
-            val u0Section = probeOut.substringAfter("===U0===", "").substringBefore("===UN===")
-            val unSection = probeOut.substringAfter("===UN===", "").substringBefore("===LAUNCH===")
-            val launchSection = probeOut.substringAfter("===LAUNCH===", "")
+            val u0Section = probeOut.substringAfter("===U0===", "").substringBefore("===U0LAUNCH===")
+            val u0LaunchSection = probeOut.substringAfter("===U0LAUNCH===", "").substringBefore("===UN===")
+            val unSection = probeOut.substringAfter("===UN===", "")
 
             val installedInUser0 = parsePackageList(u0Section)
+            val user0LauncherPkgs = parseLauncherActivityPackages(u0LaunchSection)
             val installedInNewUser = parsePackageList(unSection)
-            val launcherPkgs = parseLauncherActivityPackages(launchSection)
 
             val dynamicUser0Targets = discoverFirefoxAndRipsPackagesFromUser0(
                 preFetchedUser0Packages = installedInUser0.ifEmpty { null }
             )
             val allowedSet = (ESSENTIAL_CORE_PACKAGES + DESIRED_STARTER_APPS + dynamicUser0Targets + KNOWN_LAUNCHERS).toSet()
 
-            // Intersect bloat candidates with packages ACTUALLY installed in userId (skips 30+ nonexistent packages!)
+            // Build exact removal list from packages actually marked installed in the new user (BEFORE boot!)
             val installedGooglePkgs = installedInNewUser.filter { it.startsWith("com.google.") }
-            val candidatesToRemove = launcherPkgs + installedGooglePkgs +
-                GOOGLE_AUTO_INSTALL_AND_BLOAT_PACKAGES.filter { installedInNewUser.isEmpty() || it in installedInNewUser }
+            val candidatesToRemove = buildSet {
+                addAll(user0LauncherPkgs)
+                addAll(installedGooglePkgs)
+                addAll(AUTO_INSTALL_AND_BLOAT_PACKAGES)
+            }
 
             val packagesToRemove = candidatesToRemove
                 .filter { pkg ->
                     (installedInNewUser.isEmpty() || pkg in installedInNewUser) &&
-                        !allowedSet.contains(pkg) &&
-                        !pkg.startsWith("com.aistudio.clonespace") &&
-                        pkg != "com.clonespace.app" &&
-                        !pkg.startsWith("com.google.android.overlay") &&
-                        !pkg.startsWith("com.google.android.modulemetadata") &&
-                        !pkg.startsWith("com.google.android.networkstack") &&
-                        !pkg.startsWith("com.google.android.captiveportallogin") &&
-                        !pkg.startsWith("com.google.android.trichrome") &&
-                        !pkg.startsWith("com.google.android.webview") &&
-                        !pkg.startsWith("com.google.android.ext.")
+                        !isProtectedSystemPackage(pkg, allowedSet)
                 }
                 .distinct()
 
-            // Filter desired starter apps to ONLY packages that actually exist on User 0 (cuts ~35 calls down to ~6-8!)
-            val baseCore = mutableListOf(
+            // Desired starter apps that actually exist on User 0
+            val baseCore = listOf(
                 "com.google.android.gms",
                 "com.google.android.gsf",
                 "com.google.android.webview",
                 "com.android.webview",
-                "com.google.android.trichromelibrary"
+                "com.google.android.trichromelibrary",
+                CLONESPACE_PACKAGE
             )
-            if (isStandardSecondaryUser) {
-                baseCore.add(CLONESPACE_PACKAGE)
-            }
             val desiredCandidates = (baseCore + DESIRED_STARTER_APPS + dynamicUser0Targets).distinct()
             val validDesired = if (installedInUser0.isNotEmpty()) {
                 desiredCandidates.filter { it in installedInUser0 }
@@ -353,7 +369,7 @@ class ProfileRepositoryImpl : ProfileRepository {
                 add("com.triumph.rips")
                 add("io.triumph.rips")
                 add("app.triumph.rips")
-                if (isStandardSecondaryUser) add(CLONESPACE_PACKAGE)
+                add(CLONESPACE_PACKAGE)
             }.distinct()
             val priorityPkgs = if (installedInUser0.isNotEmpty()) {
                 priorityCandidates.filter { it in installedInUser0 }
@@ -361,59 +377,64 @@ class ProfileRepositoryImpl : ProfileRepository {
                 priorityCandidates
             }
 
-            // 2. Build ONE high-speed parallelized shell script (batches of 6 background jobs + wait)
-            val script = StringBuilder()
-
-            // Disable Phantom Process Killer & set provisioning flags in parallel
-            script.append(
+            // STEP A (BEFORE `am start-user`):
+            // Mark setup complete, disable backup/restore, disable Phantom Process Killer,
+            // uninstall/disable all unwanted packages & auto-installers, and pre-install starter apps.
+            val preBootScript = StringBuilder()
+            preBootScript.append(
                 "(device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1 || true) & " +
                     "(settings put global settings_enable_monitor_phantom_procs false >/dev/null 2>&1 || true) & " +
                     "(settings put --user $userId secure user_setup_complete 1 >/dev/null 2>&1 || true) & " +
                     "(settings put --user $userId secure tv_user_setup_complete 1 >/dev/null 2>&1 || true) & " +
-                    "(settings put --user $userId global device_provisioned 1 >/dev/null 2>&1 || true) & "
+                    "(settings put --user $userId global device_provisioned 1 >/dev/null 2>&1 || true) & " +
+                    "(bmgr --user $userId enable false >/dev/null 2>&1 || true) & " +
+                    "(cmd user set-quiet-mode --user $userId false >/dev/null 2>&1 || true) & "
             )
 
-            // Uninstall/disable bloatware in parallel batches of 6
-            packagesToRemove.chunked(6).forEach { batch ->
+            // Permanently remove unwanted packages from this user BEFORE it boots
+            packagesToRemove.chunked(8).forEach { batch ->
                 for (pkg in batch) {
-                    script.append("(cmd package uninstall --user $userId $pkg >/dev/null 2>&1 || cmd package disable-user --user $userId $pkg >/dev/null 2>&1) & ")
+                    preBootScript.append("(cmd package uninstall --user $userId $pkg >/dev/null 2>&1 || cmd package disable-user --user $userId $pkg >/dev/null 2>&1) & ")
                 }
-                script.append("wait ; ")
+                preBootScript.append("wait ; ")
             }
 
-            // Install missing desired apps from User 0 in parallel batches of 6
+            // Pre-install missing starter apps (Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph, CloneSpace)
             missingInNewUser.chunked(6).forEach { batch ->
                 for (pkg in batch) {
-                    script.append("(cmd package install-existing --user $userId $pkg >/dev/null 2>&1 && cmd package enable --user $userId $pkg >/dev/null 2>&1) & ")
+                    preBootScript.append("(cmd package install-existing --user $userId $pkg >/dev/null 2>&1 && cmd package enable --user $userId $pkg >/dev/null 2>&1) & ")
                 }
-                script.append("wait ; ")
+                preBootScript.append("wait ; ")
             }
 
-            // Ensure already-present starter apps are enabled (skip gms/gsf/webview which are enabled by default unless disabled)
+            // Ensure core & starter apps are enabled and QuickResetProfileActivity is enabled for Standard Secondary User
             val toEnsureEnabled = alreadyPresentInNewUser.filter {
                 it == CLONESPACE_PACKAGE || it == "com.android.vending" || it in dynamicUser0Targets ||
                     it.contains("webview") || it.contains("trichrome")
             }
-            if (toEnsureEnabled.isNotEmpty()) {
-                for (pkg in toEnsureEnabled) {
-                    script.append("cmd package enable --user $userId $pkg >/dev/null 2>&1 & ")
-                }
-                script.append("wait ; ")
+            for (pkg in toEnsureEnabled) {
+                preBootScript.append("cmd package enable --user $userId $pkg >/dev/null 2>&1 & ")
             }
+            preBootScript.append("cmd package enable --user $userId $QUICK_RESET_COMPONENT >/dev/null 2>&1 & ")
+            preBootScript.append("wait")
 
-            // Strictly enable QuickResetProfileActivity ONLY for Standard Secondary Users
-            if (isStandardSecondaryUser) {
-                script.append("cmd package enable --user $userId $QUICK_RESET_COMPONENT >/dev/null 2>&1 & ")
-            } else {
-                script.append(
-                    "(cmd package disable-user --user $userId $QUICK_RESET_COMPONENT >/dev/null 2>&1 ; " +
-                        "cmd package uninstall --user $userId $CLONESPACE_PACKAGE >/dev/null 2>&1) & "
-                )
-            }
+            ShellCommander.execute(preBootScript.toString())
+
+            // STEP B: Start the now-clean Standard Secondary User, apply anti-kill protections, and clear GMS/GSF/Vending
+            val bootAndStabilizeScript = StringBuilder()
+            bootAndStabilizeScript.append("am start-user -w $userId >/dev/null 2>&1 ; ")
+            bootAndStabilizeScript.append("cmd user set-quiet-mode --user $userId false >/dev/null 2>&1 & ")
+
+            // Guarantee QuickReset + CloneSpace stay enabled after user starts
+            bootAndStabilizeScript.append(
+                "(cmd package install-existing --user $userId $CLONESPACE_PACKAGE >/dev/null 2>&1 ; " +
+                    "cmd package enable --user $userId $CLONESPACE_PACKAGE >/dev/null 2>&1 ; " +
+                    "cmd package enable --user $userId $QUICK_RESET_COMPONENT >/dev/null 2>&1) & "
+            )
 
             // Apply anti-kill protections for Rips by Triumph, Firefox, and CloneSpace in parallel
             for (pkg in priorityPkgs) {
-                script.append(
+                bootAndStabilizeScript.append(
                     "(cmd deviceidle whitelist +$pkg >/dev/null 2>&1 ; " +
                         "am set-standby-bucket --user $userId $pkg active >/dev/null 2>&1 ; " +
                         "cmd activity set-inactive --user $userId $pkg false >/dev/null 2>&1 ; " +
@@ -424,17 +445,16 @@ class ProfileRepositoryImpl : ProfileRepository {
                 )
             }
 
-            // Clear GMS, GSF, and Play Store in parallel so they start 100% virgin in this new OS user
             if (clearGoogleServices) {
-                script.append(
+                bootAndStabilizeScript.append(
                     "cmd package clear --user $userId com.google.android.gsf >/dev/null 2>&1 & " +
                         "cmd package clear --user $userId com.google.android.gms >/dev/null 2>&1 & " +
                         "cmd package clear --user $userId com.android.vending >/dev/null 2>&1 & "
                 )
             }
 
-            script.append("wait")
-            ShellCommander.execute(script.toString())
+            bootAndStabilizeScript.append("wait")
+            ShellCommander.execute(bootAndStabilizeScript.toString())
         }
 
         /**
@@ -448,7 +468,6 @@ class ProfileRepositoryImpl : ProfileRepository {
         ): Int {
             var cleanedItems = 0
 
-            // 1. Clean up orphaned CloneSpace pinned & dynamic shortcuts via ShortcutManagerCompat
             if (context != null) {
                 try {
                     val allShortcuts = ShortcutManagerCompat.getShortcuts(
@@ -482,7 +501,6 @@ class ProfileRepositoryImpl : ProfileRepository {
                 }
             }
 
-            // 2. Optionally finalize removal of any half-deleted / guest / orphaned profiles in UserManager
             if (!skipOrphanScan) {
                 val rawUsers = ShellCommander.execute("pm list users").getOrNull().orEmpty()
                 val orphanRegex = Regex("""UserInfo\{(\d+):[^}]*\}.*(?:removed|partial|guest)""", RegexOption.IGNORE_CASE)
@@ -498,7 +516,6 @@ class ProfileRepositoryImpl : ProfileRepository {
                 }
             }
 
-            // 3. Detect ONLY the active default Home Launcher and force-stop it in ONE single shell call
             ShellCommander.execute(
                 "cmd shortcut reset-throttling >/dev/null 2>&1 & " +
                     "LAUNCHER=\$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tail -n 1 | cut -d'/' -f1) ; " +
@@ -517,7 +534,6 @@ class ProfileRepositoryImpl : ProfileRepository {
     }
 
     internal suspend fun refreshProfilesInternal(syncComponents: Boolean): Result<List<UserProfile>> {
-        // Combine `pm list users` and `dumpsys user` into ONE single Shizuku shell spawn
         val combinedResult = ShellCommander.execute(
             "pm list users ; echo '===USER_DUMP===' ; dumpsys user 2>/dev/null | grep -E 'UserInfo\\{|Type:'"
         )
@@ -530,7 +546,6 @@ class ProfileRepositoryImpl : ProfileRepository {
             val parsedList = parseProfiles(listOutput, userTypesMap)
 
             if (syncComponents) {
-                // Batch User 0 guard + ALL per-profile maintenance into ONE single parallel shell call
                 val maintScript = StringBuilder()
                 maintScript.append("cmd package disable-user --user 0 $QUICK_RESET_COMPONENT >/dev/null 2>&1 & ")
 
@@ -550,8 +565,8 @@ class ProfileRepositoryImpl : ProfileRepository {
                                 "cmd package enable --user ${profile.id} com.google.android.webview >/dev/null 2>&1) & "
                         )
                     } else if (!profile.isStandardSecondaryUser) {
-                        // Work Profile, Dossier sécurisé (Secure Folder), Double messagerie (Dual Messenger), OEM Clone, Guest:
-                        // NEVER install Reset Profil here — and automatically clean up any leftover icon.
+                        // Work Profile, Dossier sécurisé, Double messagerie, OEM Clone, Guest:
+                        // NEVER install Reset Profil here — clean up any leftover icon.
                         maintScript.append(
                             "(cmd package disable-user --user ${profile.id} $QUICK_RESET_COMPONENT >/dev/null 2>&1 ; " +
                                 "cmd package uninstall --user ${profile.id} $CLONESPACE_PACKAGE >/dev/null 2>&1) & "
@@ -592,92 +607,73 @@ class ProfileRepositoryImpl : ProfileRepository {
     }
 
     override suspend fun createWorkspace(name: String, isManaged: Boolean): Result<UserProfile> {
-        return createWorkspaceInternal(name = name, isManaged = isManaged, skipPostRefresh = false)
+        // Strictly create Standard Secondary Users only (Managed / Work Profile creation removed).
+        return createStandardSecondaryUserInternal(name = name, skipPostRefresh = false)
     }
 
-    private suspend fun createWorkspaceInternal(
+    private suspend fun createStandardSecondaryUserInternal(
         name: String,
-        isManaged: Boolean,
         skipPostRefresh: Boolean
     ): Result<UserProfile> {
         val sanitizedName = name.replace("\"", "\\\"").trim()
 
-        val creationResult: Result<Pair<Int, String>> = if (isManaged) {
-            ShellCommander.execute("pm create-user --profileOf 0 --managed \"$sanitizedName\"")
-                .mapCatching { out ->
-                    val id = extractCreatedUserId(out)
-                        ?: throw IllegalStateException("Could not parse user ID from output: $out")
-                    id to out
-                }
+        // Order creation strategies smartly:
+        // - On Samsung One UI, full.SECONDARY is locked to 0 (code 6), so try profile.CLONE first!
+        // - Once a strategy succeeds, remember it in preferredSecondaryStrategy to avoid wasted calls.
+        val isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        val baseOrder = if (isSamsung) {
+            listOf("CLONE", "FULL", "PRIVATE")
         } else {
-            // Order creation strategies smartly:
-            // - On Samsung One UI, full.SECONDARY is locked to 0 (code 6), so try profile.CLONE first!
-            // - Once a strategy succeeds, remember it in preferredSecondaryStrategy to avoid wasted calls.
-            val isSamsung = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
-            val baseOrder = if (isSamsung) {
-                listOf("CLONE", "FULL", "PRIVATE")
-            } else {
-                listOf("FULL", "CLONE", "PRIVATE")
+            listOf("FULL", "CLONE", "PRIVATE")
+        }
+        val strategies = preferredSecondaryStrategy?.let { pref ->
+            (listOf(pref) + baseOrder).distinct()
+        } ?: baseOrder
+
+        var createdPair: Pair<Int, String>? = null
+        var cloneErr: String? = null
+        var lastErr: String? = null
+
+        for (strategy in strategies) {
+            val cmd = when (strategy) {
+                "CLONE" -> "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\""
+                "PRIVATE" -> "pm create-user --profileOf 0 --user-type android.os.usertype.profile.PRIVATE \"$sanitizedName\""
+                else -> "pm create-user \"$sanitizedName\""
             }
-            val strategies = preferredSecondaryStrategy?.let { pref ->
-                (listOf(pref) + baseOrder).distinct()
-            } ?: baseOrder
-
-            var createdPair: Pair<Int, String>? = null
-            var cloneErr: String? = null
-            var lastErr: String? = null
-
-            for (strategy in strategies) {
-                val cmd = when (strategy) {
-                    "CLONE" -> "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE \"$sanitizedName\""
-                    "PRIVATE" -> "pm create-user --profileOf 0 --user-type android.os.usertype.profile.PRIVATE \"$sanitizedName\""
-                    else -> "pm create-user \"$sanitizedName\""
-                }
-                val res = ShellCommander.execute(cmd)
-                val parsedId = extractCreatedUserId(res.getOrNull())
-                if (parsedId != null) {
-                    preferredSecondaryStrategy = strategy
-                    createdPair = parsedId to res.getOrNull().orEmpty()
-                    break
-                } else {
-                    val errText = res.exceptionOrNull()?.message ?: res.getOrNull()
-                    if (strategy == "CLONE") cloneErr = errText
-                    lastErr = errText
-                }
-            }
-
-            if (createdPair != null) {
-                Result.success(createdPair)
+            val res = ShellCommander.execute(cmd)
+            val parsedId = extractCreatedUserId(res.getOrNull())
+            if (parsedId != null) {
+                preferredSecondaryStrategy = strategy
+                createdPair = parsedId to res.getOrNull().orEmpty()
+                break
             } else {
-                val existing = _profilesFlow.value.filter { !it.isOwner }
-                val existingSummary = existing.joinToString(", ") { "${it.name} (UID ${it.id}, ${it.type.badge})" }
-                val rawErr = cloneErr ?: lastErr ?: "Limite de profils atteinte."
-                val friendlyMsg = if (rawErr.contains("Maximum number", ignoreCase = true) || rawErr.contains("code 6", ignoreCase = true)) {
-                    "Limite Samsung atteinte (max 1 profil Clone autorisé). Profils existants : [$existingSummary]. " +
-                        "Si un profil Clone existe déjà, utilisez 'Renouveler Standard Secondary User' ou supprimez l'ancien profil ; " +
-                        "si Double messagerie (UID 95) occupe le slot Clone, désactivez Double messagerie dans Paramètres Samsung."
-                } else {
-                    rawErr.trim()
-                }
-                Result.failure(IllegalStateException(friendlyMsg))
+                val errText = res.exceptionOrNull()?.message ?: res.getOrNull()
+                if (strategy == "CLONE") cloneErr = errText
+                lastErr = errText
             }
         }
 
-        return creationResult.mapCatching { (newUserId, _) ->
-            // 1. Start user, disable quiet mode, disable Google Block Store backup
-            ShellCommander.execute(
-                "am start-user -w $newUserId ; " +
-                    "(cmd user set-quiet-mode --user $newUserId false >/dev/null 2>&1 || true) & " +
-                    "(bmgr --user $newUserId enable false >/dev/null 2>&1 || true) & " +
-                    "wait"
-            )
+        val creationResult: Result<Pair<Int, String>> = if (createdPair != null) {
+            Result.success(createdPair)
+        } else {
+            val existing = _profilesFlow.value.filter { !it.isOwner }
+            val existingSummary = existing.joinToString(", ") { "${it.name} (UID ${it.id}, ${it.type.badge})" }
+            val rawErr = cloneErr ?: lastErr ?: "Limite de profils atteinte."
+            val friendlyMsg = if (rawErr.contains("Maximum number", ignoreCase = true) || rawErr.contains("code 6", ignoreCase = true)) {
+                "Limite Samsung atteinte (max 1 Standard Secondary User autorisé). Profils existants : [$existingSummary]. " +
+                    "Si un profil existe déjà, utilisez « Renouveler à Neuf » ou supprimez l'ancien profil ; " +
+                    "si Double messagerie (UID 95) occupe le slot Clone, désactivez Double messagerie dans Paramètres Samsung."
+            } else {
+                rawErr.trim()
+            }
+            Result.failure(IllegalStateException(friendlyMsg))
+        }
 
-            // 2. Remove bloatware, install ONLY starter apps (Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph,
-            //    and CloneSpace Reset icon ONLY for Standard Secondary Users), apply anti-kill, and clear GMS/GSF/Vending
-            //    in ONE high-speed parallel pass!
-            configureMinimalStarterAppsForProfile(
+        return creationResult.mapCatching { (newUserId, _) ->
+            // Strip bloatware & auto-installers BEFORE `am start-user`, pre-install only desired starter apps,
+            // then boot the already-clean Standard Secondary User and stabilize Rips by Triumph & Firefox.
+            stripBloatAndConfigureBeforeStart(
                 userId = newUserId,
-                isStandardSecondaryUser = !isManaged,
                 clearGoogleServices = true
             )
 
@@ -689,8 +685,8 @@ class ProfileRepositoryImpl : ProfileRepository {
                 ?: UserProfile(
                     id = newUserId,
                     name = sanitizedName,
-                    flags = if (isManaged) 0x30 else 0x1010,
-                    type = if (isManaged) com.clonespace.app.data.model.ProfileType.MANAGED_WORK else com.clonespace.app.data.model.ProfileType.SECONDARY,
+                    flags = 0x1010,
+                    type = ProfileType.SECONDARY,
                     isRunning = true
                 )
         }
@@ -711,7 +707,7 @@ class ProfileRepositoryImpl : ProfileRepository {
 
     override suspend fun stopProfile(userId: Int): Result<Unit> {
         if (userId == 0) {
-            return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be stopped."))
+            return Result.failure(IllegalArgumentException("Sécurité : Le profil principal (UID 0) ne peut pas être arrêté."))
         }
         val result = ShellCommander.execute("am stop-user -f $userId")
         return result.mapCatching {
@@ -736,13 +732,11 @@ class ProfileRepositoryImpl : ProfileRepository {
         skipPostRefreshAndLauncherRestart: Boolean
     ): Result<Unit> {
         if (userId == 0) {
-            return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be deleted."))
+            return Result.failure(IllegalArgumentException("Sécurité : Le profil principal (UID 0) ne peut pas être supprimé."))
         }
 
-        // 1. Remove Recents task cards for this profile
         CloneLaunchActivity.removeAllCardsForUser(userId)
 
-        // 2. Only start user if it isn't already running; query launcher packages in ONE call
         val startPrefix = if (targetProfileHint?.isRunning == true) {
             ""
         } else {
@@ -759,8 +753,6 @@ class ProfileRepositoryImpl : ProfileRepository {
             parsePackageList(parts.getOrElse(1) { "" }))
             .filter { it != "android" && it != "com.android.systemui" }
 
-        // 3. Uninstall all visible packages in parallel, purge external storage leftovers, stop user, and remove user
-        //    in ONE single batched shell call!
         val destroyScript = StringBuilder()
         if (!preCleanupCmd.isNullOrBlank()) {
             destroyScript.append("($preCleanupCmd) & ")
@@ -794,18 +786,15 @@ class ProfileRepositoryImpl : ProfileRepository {
 
     /**
      * COMPLETELY RENEWS the Standard Secondary User like a BRAND-NEW PHONE (High-Speed Optimized):
-     * 1. Purges external storage tracking leftovers + completely destroys the old OS user (`pm remove-user $userId`),
-     *    wiping `settings_ssaid.xml` (256-bit `userkey`), hardware `keystore2` partition, `/data/user/<id>`, `/data/user_de/<id>`.
+     * 1. Purges external storage tracking leftovers + completely destroys the old OS user (`pm remove-user $userId`).
      * 2. Fast-polls `pm list users` every 150ms until `UserManagerService` finishes releasing the `maxAllowed=1` slot.
-     * 3. Creates a brand-new Standard Secondary User with the cached fastest strategy (`profile.CLONE` first on Samsung),
-     *    configures minimal starter apps in parallel, and refreshes launcher ONCE at the very end.
+     * 3. Creates a brand-new Standard Secondary User, strips all bloatware BEFORE first boot, and refreshes launcher ONCE.
      */
     override suspend fun resetProfileAsNew(userId: Int, context: Context?): Result<UserProfile> {
         if (userId == 0) {
-            return Result.failure(IllegalArgumentException("Security Guard: User 0 (Primary system owner) cannot be reset."))
+            return Result.failure(IllegalArgumentException("Sécurité : Le profil principal (UID 0) ne peut pas être réinitialisé."))
         }
 
-        // Fast verification without running full per-profile maintenance
         val currentProfiles = _profilesFlow.value.takeIf { list -> list.any { it.id == userId } }
             ?: refreshProfilesInternal(syncComponents = false).getOrDefault(_profilesFlow.value)
         val targetProfile = currentProfiles.find { it.id == userId }
@@ -821,7 +810,6 @@ class ProfileRepositoryImpl : ProfileRepository {
         val randomSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase()
         val newPhoneProfileName = "NewPhone-$randomSuffix"
 
-        // 1. Combine external storage tracking cleanup with fast parallel user destruction (skips duplicate launcher restart & refresh)
         val extCleanCmd =
             "rm -rf /storage/emulated/$userId/Android/data /storage/emulated/$userId/Android/media /data/local/tmp/* /data/local/tmp/.* >/dev/null 2>&1 || true"
 
@@ -832,7 +820,6 @@ class ProfileRepositoryImpl : ProfileRepository {
             skipPostRefreshAndLauncherRestart = true
         )
 
-        // 2. Fast-poll every 150ms (up to ~5.2s) until UserManagerService releases the slot
         for (attempt in 1..35) {
             val rawUsers = ShellCommander.execute("pm list users").getOrNull().orEmpty()
             val stillPresent = rawUsers.lines().any { line ->
@@ -845,18 +832,16 @@ class ProfileRepositoryImpl : ProfileRepository {
             delay(150)
         }
 
-        // 3. Create brand-new Standard Secondary User (retry once after 900ms if Samsung slot release is still finalizing)
-        var createdResult = createWorkspaceInternal(newPhoneProfileName, isManaged = false, skipPostRefresh = true)
+        var createdResult = createStandardSecondaryUserInternal(newPhoneProfileName, skipPostRefresh = true)
         if (createdResult.isFailure) {
             val err = createdResult.exceptionOrNull()?.message.orEmpty()
             if (err.contains("Maximum number", ignoreCase = true) || err.contains("code 6", ignoreCase = true)) {
                 delay(900)
-                createdResult = createWorkspaceInternal(newPhoneProfileName, isManaged = false, skipPostRefresh = true)
+                createdResult = createStandardSecondaryUserInternal(newPhoneProfileName, skipPostRefresh = true)
             }
         }
 
         return createdResult.mapCatching { newProfile ->
-            // 4. Single lightweight profile refresh + single launcher cache refresh at the very end
             val refreshed = refreshProfilesInternal(syncComponents = false).getOrDefault(emptyList())
             val activeIds = refreshed.map { it.id }.toSet()
             purgeGhostLauncherIcons(context, activeIds, skipOrphanScan = true)
@@ -881,7 +866,6 @@ class ProfileRepositoryImpl : ProfileRepository {
                 val runningStr = matcher.group(4)
 
                 val id = idStr.toIntOrNull() ?: continue
-                // Use toLongOrNull(16) so 8-digit unsigned Samsung OEM flags (e.g. 80001030, 20001010) never overflow Int.MAX_VALUE
                 val flags = flagsStr.toLongOrNull(16)?.toInt() ?: flagsStr.toIntOrNull() ?: 0
                 val isRunning = runningStr?.equals("running", ignoreCase = true) == true || id == 0
                 val profileType = UserProfile.resolveType(id, name, flags, userTypesMap[id])
@@ -899,7 +883,6 @@ class ProfileRepositoryImpl : ProfileRepository {
             }
         }
 
-        // Always ensure User 0 is present if for any reason parsing missed it
         if (profiles.none { it.id == 0 }) {
             profiles.add(
                 0,
@@ -907,7 +890,7 @@ class ProfileRepositoryImpl : ProfileRepository {
                     id = 0,
                     name = "Owner",
                     flags = 0x13,
-                    type = com.clonespace.app.data.model.ProfileType.OWNER_SYSTEM,
+                    type = ProfileType.OWNER_SYSTEM,
                     isRunning = true,
                     isCurrent = true
                 )

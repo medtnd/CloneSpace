@@ -1,12 +1,13 @@
 package com.clonespace.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,22 +17,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CopyAll
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -40,437 +40,344 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.clonespace.app.data.model.AppCloneItem
 import com.clonespace.app.data.model.ShizukuState
 import com.clonespace.app.data.model.UserProfile
-import com.clonespace.app.data.privacy.IdentityShieldState
-import com.clonespace.app.data.vpn.PersonalVpnState
-import com.clonespace.app.ui.components.IdentityShieldCard
-import com.clonespace.app.ui.components.ProfileCarousel
+import com.clonespace.app.data.service.CrossProfileResetBridge
+import com.clonespace.app.ui.components.ProfileCard
 import com.clonespace.app.ui.components.ShizukuStatusBanner
-import com.clonespace.app.ui.components.VpnBridgeCard
-import com.clonespace.app.ui.components.WhatsAppStartupBanner
 
+private val INCLUDED_STARTER_LABELS = listOf(
+    "Play Store",
+    "Mes fichiers",
+    "Galerie",
+    "Firefox",
+    "Rips by Triumph",
+    "Reset Profil"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     shizukuState: ShizukuState,
-    vpnState: PersonalVpnState,
-    identityShieldState: IdentityShieldState,
     profiles: List<UserProfile>,
-    apps: List<AppCloneItem>,
-    selectedProfileFilter: Int?,
+    isLoading: Boolean,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
-    onToggleVpnBridge: (Boolean) -> Unit,
-    onRefreshVpnStatus: () -> Unit,
-    onSyncVpnApp: (String) -> Unit,
-    onToggleVpnDirectMode: (Boolean) -> Unit = {},
-    onPurgeGhostIcons: () -> Unit = {},
-    onResetSecondaryProfileAsNew: () -> Unit = {},
-    onToggleIdentityShield: (Boolean) -> Unit,
-    onActivateMaxIsolation: () -> Unit,
-    onRotateAllIdentities: () -> Unit,
-    onVerifyCrossProfile: () -> Unit,
-    onRefreshIdentityProbe: () -> Unit,
-    onToggleMaskWidevine: (Boolean) -> Unit,
-    onToggleIsolateKeyStore: (Boolean) -> Unit,
-    onToggleConcealAdb: (Boolean) -> Unit,
-    onToggleHardRotateSsaid: (Boolean) -> Unit,
-    onToggleDisplayAndDiskEntropy: (Boolean) -> Unit,
-    onToggleStrictAppOps: (Boolean) -> Unit,
-    onOpenOemGuide: () -> Unit,
-    onOpenAboutDev: () -> Unit,
-    onSelectProfileFilter: (Int?) -> Unit,
     onCreateProfileClick: () -> Unit,
-    onNavigateToProfiles: () -> Unit,
-    onNavigateToApps: () -> Unit,
-    onNavigateToTerminal: () -> Unit,
+    onResetProfileAsNew: (Int?) -> Unit,
+    onStartProfile: (Int) -> Unit,
+    onStopProfile: (Int) -> Unit,
+    onDeleteProfile: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val totalClonedAppsCount = apps.sumOf { item ->
-        item.installedProfileIds.count { it != 0 }
-    }
-    val activeProfilesCount = profiles.count { it.isRunning }
+    val currentUserId = CrossProfileResetBridge.currentAndroidUserId()
+    val standardSecondaryUsers = profiles.filter { it.isStandardSecondaryUser }
+    val canRunShizuku = shizukuState is ShizukuState.Authorized
 
-    val currentUserId = com.clonespace.app.data.service.CrossProfileResetBridge.currentAndroidUserId()
-
-    LazyColumn(
+    Box(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentAlignment = Alignment.TopCenter
     ) {
-        val currentProfileObj = profiles.find { it.id == currentUserId }
-        val showResetBanner = currentUserId == 0 ||
-            (currentProfileObj?.isStandardSecondaryUser ?: (currentUserId !in 95..199 && currentUserId != 999))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp)
+        ) {
+            if (isLoading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
 
-        // Direct 1-Click Full Phone Renewal Banner (ONLY for Standard Secondary User — never Work Profile, Secure Folder, or Dual Messenger)
-        if (showResetBanner) {
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(1.5.dp, Color(0xFF06B6D4).copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
-                    color = Color(0xFF06B6D4).copy(alpha = 0.12f)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = if (currentUserId != 0) {
-                                "Standard Secondary User (UID $currentUserId) • Nouveau Téléphone 1-Clic"
-                            } else {
-                                "Renouveler Standard Secondary User (1-Clic)"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Shizuku status banner (needed only in main profile)
+                if (currentUserId == 0) {
+                    item {
+                        ShizukuStatusBanner(
+                            state = shizukuState,
+                            onRequestPermission = onRequestPermission,
+                            onRefresh = onRefresh
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Réservé uniquement au Standard Secondary User (ne s'installe ni n'agit jamais dans le Work Profile, le Dossier sécurisé ou la Double messagerie). Détruit l'ancien utilisateur secondaire et recrée un nouvel utilisateur vierge avec nouveau userkey ANDROID_ID / SSAID.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = onResetSecondaryProfileAsNew,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF06B6D4)
-                            ),
+                    }
+                }
+
+                if (currentUserId != 0) {
+                    // Running inside a Standard Secondary User: 1-Click renewal card only
+                    item {
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("top_reset_secondary_profile_button")
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    RoundedCornerShape(24.dp)
+                                ),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            )
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.RestartAlt,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(16.dp))
+
+                                Text(
+                                    text = "Standard Secondary User",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Profil actuel (UID $currentUserId). Renouvelez ce profil comme un nouveau téléphone avec un nouvel identifiant Android et un stockage vierge.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Spacer(modifier = Modifier.height(20.dp))
+
+                                Button(
+                                    onClick = { onResetProfileAsNew(currentUserId) },
+                                    enabled = !isLoading,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("in_profile_reset_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Renouveler à neuf (1-Clic)",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Main profile (User 0): Standard Secondary User creation & management ONLY
+                    item {
+                        Text(
+                            text = "Standard Secondary User",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (standardSecondaryUsers.isEmpty()) {
+                        item {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                                        RoundedCornerShape(24.dp)
+                                    ),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PersonAdd,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(16.dp))
+
+                                    Text(
+                                        text = "Aucun profil secondaire",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Créez un Standard Secondary User propre et isolé. Les applications inutiles et installateurs automatiques sont retirés avant le premier démarrage.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+
+                                    Spacer(modifier = Modifier.height(20.dp))
+
+                                    Button(
+                                        onClick = onCreateProfileClick,
+                                        enabled = canRunShizuku && !isLoading,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .testTag("create_standard_secondary_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Créer Standard Secondary User",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(standardSecondaryUsers, key = { it.id }) { profile ->
+                            ProfileCard(
+                                profile = profile,
+                                onResetAsNew = { uid -> onResetProfileAsNew(uid) },
+                                onStart = onStartProfile,
+                                onStop = onStopProfile,
+                                onDelete = onDeleteProfile
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (currentUserId != 0) {
-                                    "Renouveler CE Standard Secondary User (1-Clic)"
-                                } else {
-                                    "Renouveler Standard Secondary User (1-Clic)"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = onCreateProfileClick,
+                                enabled = canRunShizuku && !isLoading,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("create_another_secondary_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Nouveau Standard Secondary User",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        // Startup WhatsApp Community Banner
-        item {
-            WhatsAppStartupBanner(
-                onDismiss = {},
-                onOpenAboutDev = onOpenAboutDev
-            )
-        }
-
-        // Shizuku Connection Status Banner
-        item {
-            ShizukuStatusBanner(
-                state = shizukuState,
-                onRequestPermission = onRequestPermission,
-                onRefresh = onRefresh,
-                onOpenOemGuide = onOpenOemGuide
-            )
-        }
-
-        // Personal Space (User 0) Cross-Profile VPN Bridge Card
-        item {
-            VpnBridgeCard(
-                vpnState = vpnState,
-                onToggleBridge = onToggleVpnBridge,
-                onRefreshVpn = onRefreshVpnStatus,
-                onSyncVpnApp = onSyncVpnApp,
-                onToggleDirectMode = onToggleVpnDirectMode,
-                onPurgeGhostIcons = onPurgeGhostIcons
-            )
-        }
-
-        // Per-Profile Anti-Fingerprinting, KeyStore & MediaDrm/Widevine Shield Card
-        item {
-            IdentityShieldCard(
-                shieldState = identityShieldState,
-                onToggleShield = onToggleIdentityShield,
-                onActivateMaxIsolation = onActivateMaxIsolation,
-                onRotateAllProfiles = onRotateAllIdentities,
-                onVerifyCrossProfile = onVerifyCrossProfile,
-                onRefreshProbe = onRefreshIdentityProbe,
-                onToggleMaskWidevine = onToggleMaskWidevine,
-                onToggleIsolateKeyStore = onToggleIsolateKeyStore,
-                onToggleConcealAdb = onToggleConcealAdb,
-                onToggleHardRotateSsaid = onToggleHardRotateSsaid,
-                onToggleDisplayAndDiskEntropy = onToggleDisplayAndDiskEntropy,
-                onToggleStrictAppOps = onToggleStrictAppOps
-            )
-        }
-
-        // Stats Quick Cards
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MetricCard(
-                    title = "Workspaces",
-                    value = "${profiles.size}",
-                    subtext = "$activeProfilesCount Active",
-                    icon = Icons.Rounded.AccountTree,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = onNavigateToProfiles
-                )
-
-                MetricCard(
-                    title = "Clones Active",
-                    value = "$totalClonedAppsCount",
-                    subtext = "${apps.size} Packages",
-                    icon = Icons.Rounded.CopyAll,
-                    iconTint = Color(0xFF06B6D4),
-                    modifier = Modifier.weight(1f),
-                    onClick = onNavigateToApps
-                )
-            }
-        }
-
-        // Horizontal Workspace Selector
-        item {
-            ProfileCarousel(
-                profiles = profiles,
-                selectedProfileId = selectedProfileFilter,
-                onSelectProfile = onSelectProfileFilter,
-                onCreateProfileClick = onCreateProfileClick
-            )
-        }
-
-        // Quick Management Section with 1-Click Reset Standard Secondary User
-        item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "Quick Management",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Button(
-                        onClick = onResetSecondaryProfileAsNew,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF06B6D4)
-                        ),
+                // Compact summary of automatically kept apps & pre-boot filtering
+                item {
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("dashboard_reset_secondary_profile_button")
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                RoundedCornerShape(18.dp)
+                            ),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestartAlt,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Renouveler Standard Secondary User (1-Clic)",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircleOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Applications conservées automatiquement",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = onCreateProfileClick,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                INCLUDED_STARTER_LABELS.forEach { appName ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = appName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                text = "Toutes les autres applications et installateurs automatiques sont retirés avant le premier démarrage du profil. L'isolation de l'identité (ANDROID_ID/SSAID) et le VPN direct restent appliqués automatiquement.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("New Profile", fontSize = 12.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = onNavigateToTerminal,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Terminal,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Shell Stream", fontSize = 12.sp)
                         }
                     }
                 }
             }
-        }
-
-        // OEM Tips notice card
-        item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onOpenOemGuide() }
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Security,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "OEM Troubleshooting & Compatibility",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "MIUI/HyperOS 'Install via USB' guidelines and ColorOS multi-user limits.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // Developer Info Card
-        item {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onOpenAboutDev() }
-                    .border(1.dp, Color(0xFF00F2FF).copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
-                color = Color(0xFF00F2FF).copy(alpha = 0.06f)
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF00F2FF).copy(alpha = 0.2f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("UD", fontWeight = FontWeight.Bold, color = Color(0xFF00F2FF), fontSize = 12.sp)
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "UDMODZ Ecosystem",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Developed by UDhanika Dissanayaka • Tap for contacts & social channels",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetricCard(
-    title: String,
-    value: String,
-    subtext: String,
-    icon: ImageVector,
-    iconTint: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick() }
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(16.dp)),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            Text(
-                text = subtext,
-                style = MaterialTheme.typography.bodySmall,
-                fontSize = 11.sp,
-                color = iconTint
-            )
         }
     }
 }

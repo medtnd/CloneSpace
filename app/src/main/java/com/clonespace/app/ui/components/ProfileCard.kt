@@ -1,5 +1,6 @@
 package com.clonespace.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,15 +17,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.Business
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,16 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.clonespace.app.data.model.ProfileType
 import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.data.privacy.ProfileIdentityAlias
 import com.clonespace.app.ui.theme.ErrorRed
 import com.clonespace.app.ui.theme.SuccessGreen
-import com.clonespace.app.ui.theme.WarningAmber
 
 @Composable
 fun ProfileCard(
@@ -68,38 +61,24 @@ fun ProfileCard(
     onStart: (Int) -> Unit,
     onStop: (Int) -> Unit,
     onDelete: (Int) -> Unit,
-    onViewApps: (Int) -> Unit,
+    onViewApps: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val icon = when (profile.type) {
-        ProfileType.MANAGED_WORK -> Icons.Rounded.Business
-        ProfileType.SECURE_FOLDER -> Icons.Rounded.Lock
-        ProfileType.OEM_CLONE -> Icons.Rounded.ContentCopy
-        else -> Icons.Rounded.AccountCircle
-    }
-
-    val typeColor = when (profile.type) {
-        ProfileType.OWNER_SYSTEM -> MaterialTheme.colorScheme.primary
-        ProfileType.MANAGED_WORK -> Color(0xFF0284C7)
-        ProfileType.SECURE_FOLDER -> Color(0xFFF59E0B)
-        ProfileType.OEM_CLONE -> Color(0xFF8B5CF6)
-        ProfileType.SECONDARY -> Color(0xFF10B981)
-        ProfileType.GUEST -> WarningAmber
-    }
+    val statusColor = if (profile.isRunning) SuccessGreen else MaterialTheme.colorScheme.outline
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .border(
                 1.dp,
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                RoundedCornerShape(18.dp)
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                RoundedCornerShape(20.dp)
             ),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
         )
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
@@ -114,268 +93,153 @@ fun ProfileCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(typeColor.copy(alpha = 0.15f))
-                            .border(1.5.dp, typeColor.copy(alpha = 0.5f), CircleShape),
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .border(
+                                1.5.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                CircleShape
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = icon,
+                            imageVector = Icons.Rounded.AccountCircle,
                             contentDescription = null,
-                            tint = typeColor,
-                            modifier = Modifier.size(26.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
 
                     Spacer(modifier = Modifier.width(12.dp))
 
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = profile.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    text = "UID ${profile.id}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            if (isVpnCovered) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = SuccessGreen.copy(alpha = 0.15f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.VpnLock,
-                                            contentDescription = "VPN Covered",
-                                            tint = SuccessGreen,
-                                            modifier = Modifier.size(11.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "VPN",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = SuccessGreen
-                                        )
-                                    }
-                                }
-                            }
-                            if (identityAlias != null) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color(0xFF8B5CF6).copy(alpha = 0.18f)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Fingerprint,
-                                            contentDescription = "Empreinte isolée",
-                                            tint = Color(0xFF8B5CF6),
-                                            modifier = Modifier.size(11.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "ID Isolé",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF8B5CF6)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         Text(
-                            text = "${profile.type.displayName} (Flags: 0x${Integer.toHexString(profile.flags)})",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontSize = 12.sp,
+                            text = profile.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Standard Secondary User • UID ${profile.id}",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-
-                        if (identityAlias != null) {
-                            Text(
-                                text = "ANDROID_ID: ${identityAlias.mockedAndroidId} • ${identityAlias.mockedDeviceName}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color(0xFF8B5CF6)
-                            )
-                        }
                     }
                 }
 
-                // Running state badge
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (profile.isRunning) SuccessGreen.copy(alpha = 0.15f) else Color.Gray.copy(alpha = 0.15f),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        if (profile.isRunning) SuccessGreen.copy(alpha = 0.4f) else Color.Gray.copy(alpha = 0.3f)
-                    )
+                    color = statusColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (profile.isRunning) SuccessGreen else Color.Gray)
+                                .background(statusColor)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (profile.isRunning) "Running" else "Stopped",
+                            text = if (profile.isRunning) "Actif" else "Arrêté",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (profile.isRunning) SuccessGreen else Color.Gray
+                            fontWeight = FontWeight.SemiBold,
+                            color = statusColor
                         )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (profile.isRunning) {
-                    FilledTonalButton(
-                        onClick = { onStop(profile.id) },
-                        enabled = !profile.isOwner,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Freeze", fontSize = 12.sp)
-                    }
-                } else {
-                    Button(
-                        onClick = { onStart(profile.id) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Start", fontSize = 12.sp)
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { onViewApps(profile.id) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1.1f)
-                ) {
-                    Text("View Apps", fontSize = 12.sp)
-                }
-
-                if (!profile.isOwner && onRotateIdentity != null) {
-                    OutlinedButton(
-                        onClick = { onRotateIdentity(profile.id) },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Fingerprint,
-                            contentDescription = "Régénérer l'empreinte du profil",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                if (!profile.isOwner) {
-                    OutlinedButton(
-                        onClick = { showDeleteConfirm = true },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = ErrorRed
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Delete Profile",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = "Protected",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Protected",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
                 }
             }
 
             if (profile.isStandardSecondaryUser && onResetAsNew != null) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = { onResetAsNew(profile.id) },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF06B6D4)
+                        containerColor = MaterialTheme.colorScheme.primary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(50.dp)
                         .testTag("reset_profile_as_new_button_${profile.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.RestartAlt,
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Renouveler Standard Secondary User (1-Clic)",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        text = "Renouveler à neuf (1-Clic)",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            if (!profile.isOwner) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (profile.isRunning) {
+                        FilledTonalButton(
+                            onClick = { onStop(profile.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("stop_profile_button_${profile.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Arrêter", fontSize = 13.sp)
+                        }
+                    } else {
+                        FilledTonalButton(
+                            onClick = { onStart(profile.id) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("start_profile_button_${profile.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Démarrer", fontSize = 13.sp)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showDeleteConfirm = true },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = ErrorRed
+                        ),
+                        border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("delete_profile_button_${profile.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Supprimer le profil",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Supprimer", fontSize = 13.sp)
+                    }
                 }
             }
         }
@@ -384,10 +248,10 @@ fun ProfileCard(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete Workspace '${profile.name}'?") },
+            title = { Text("Supprimer « ${profile.name} » ?") },
             text = {
                 Text(
-                    "This will execute 'pm remove-user ${profile.id}'. All cloned apps, sandboxed files, and app data inside this workspace will be permanently wiped."
+                    "Ce Standard Secondary User (UID ${profile.id}) et toutes ses données seront définitivement supprimés."
                 )
             },
             confirmButton = {
@@ -396,14 +260,15 @@ fun ProfileCard(
                         showDeleteConfirm = false
                         onDelete(profile.id)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed)
+                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
+                    modifier = Modifier.testTag("confirm_delete_profile_button")
                 ) {
-                    Text("Confirm Delete", color = Color.White)
+                    Text("Supprimer", color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("Cancel")
+                    Text("Annuler")
                 }
             }
         )

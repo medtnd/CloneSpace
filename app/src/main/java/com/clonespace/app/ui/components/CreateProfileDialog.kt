@@ -1,27 +1,15 @@
 package com.clonespace.app.ui.components
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Business
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,27 +17,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import java.util.UUID
 
 @Composable
 fun CreateProfileDialog(
     onDismiss: () -> Unit,
     onCreate: (name: String, isManaged: Boolean) -> Unit
 ) {
-    var profileName by remember { mutableStateOf("") }
-    var isManagedProfile by remember { mutableStateOf(true) }
+    val defaultName = remember { "NewPhone-${UUID.randomUUID().toString().take(4).uppercase()}" }
+    var profileName by remember { mutableStateOf(defaultName) }
     var isError by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Create New Workspace",
+                text = "Standard Secondary User",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -57,7 +44,7 @@ fun CreateProfileDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Configure your isolated Android user profile sandbox. Cloned apps in this profile run in a separate UID and container.",
+                    text = "Un nouveau profil secondaire isolé sera créé avec uniquement Play Store, Mes fichiers, Galerie, Firefox, Rips by Triumph et Reset Profil. Les apps inutiles et installateurs automatiques sont retirés avant le démarrage.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -70,134 +57,45 @@ fun CreateProfileDialog(
                         profileName = it
                         if (it.isNotBlank()) isError = false
                     },
-                    label = { Text("Profile Name") },
-                    placeholder = { Text("e.g., WorkSpace, Finance, SandBox") },
+                    label = { Text("Nom du profil") },
+                    placeholder = { Text(defaultName) },
                     singleLine = true,
                     isError = isError,
                     supportingText = if (isError) {
-                        { Text("Profile name cannot be empty") }
+                        { Text("Le nom ne peut pas être vide") }
                     } else null,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = "Profile Architecture Type:",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Option 1: Managed / Work Profile
-                ModeSelectionItem(
-                    title = "Work / Managed Profile",
-                    description = "Shares notifications with User 0, shows badge icon. Best for dual messengers and work apps.",
-                    commandPreview = "pm create-user --profileOf 0 --managed",
-                    isSelected = isManagedProfile,
-                    icon = Icons.Rounded.Business,
-                    onClick = { isManagedProfile = true }
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Option 2: Standard Secondary Profile (Direct VPN without tunnel + clean icon removal)
-                ModeSelectionItem(
-                    title = "Standard Secondary User (VPN Direct Sans Tunnel)",
-                    description = "Rattaché au noyau User 0 (CLONE/Secondary) : hérite directement du VPN Personnel (tun0) SANS tunnel ni proxy, désactive les icônes système pré-installées et supprime proprement toutes ses icônes à la suppression du profil.",
-                    commandPreview = "pm create-user --profileOf 0 --user-type android.os.usertype.profile.CLONE",
-                    isSelected = !isManagedProfile,
-                    icon = Icons.Rounded.Person,
-                    onClick = { isManagedProfile = false }
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("profile_name_input")
                 )
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (profileName.trim().isEmpty()) {
+                    val trimmed = profileName.trim()
+                    if (trimmed.isEmpty()) {
                         isError = true
                     } else {
-                        onCreate(profileName.trim(), isManagedProfile)
+                        onCreate(trimmed, false)
                     }
-                }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .testTag("confirm_create_profile_button")
             ) {
-                Text("Create & Start")
+                Text("Créer")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_create_profile_button")
+            ) {
+                Text("Annuler")
             }
         }
     )
-}
-
-@Composable
-private fun ModeSelectionItem(
-    title: String,
-    description: String,
-    commandPreview: String,
-    isSelected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
-            .border(
-                1.dp,
-                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                RoundedCornerShape(12.dp)
-            ),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-    ) {
-        Row(
-            modifier = Modifier.padding(10.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            RadioButton(
-                selected = isSelected,
-                onClick = onClick,
-                modifier = Modifier.size(24.dp)
-            )
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text(
-                    text = "$ $commandPreview",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-        }
-    }
 }

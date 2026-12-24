@@ -1,11 +1,6 @@
 package com.clonespace.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -31,15 +26,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,40 +47,40 @@ fun ShizukuStatusBanner(
     state: ShizukuState,
     onRequestPermission: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenOemGuide: () -> Unit,
+    onOpenOemGuide: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val (statusColor, title, subtitle, icon) = when (state) {
         is ShizukuState.Authorized -> {
-            val uidBadge = if (state.isRoot) "Root (UID 0)" else "ADB Shell (UID 2000)"
+            val mode = if (state.isRoot) "Root (UID 0)" else "ADB Shell (UID 2000)"
             Quadruple(
                 SuccessGreen,
-                "Shizuku Authorized (v${state.version})",
-                "Binder connected via $uidBadge. Ready for clone commands.",
+                "Shizuku connecté",
+                "Prêt • $mode",
                 Icons.Rounded.CheckCircle
             )
         }
         is ShizukuState.RunningUnauthorized -> {
             Quadruple(
                 WarningAmber,
-                "Shizuku Running (Unauthorized)",
-                "Service active. CloneSpace needs ADB execution permission.",
+                "Autorisation Shizuku requise",
+                "Appuyez sur Autoriser pour continuer.",
                 Icons.Rounded.WarningAmber
             )
         }
         is ShizukuState.Disconnected -> {
             Quadruple(
                 ErrorRed,
-                "Shizuku Not Running",
-                "Start Shizuku via Wireless Debugging or PC ADB to proceed.",
+                "Shizuku arrêté",
+                "Démarrez Shizuku puis appuyez sur actualiser.",
                 Icons.Rounded.ErrorOutline
             )
         }
         is ShizukuState.NotInstalled -> {
             Quadruple(
                 ErrorRed,
-                "Shizuku App Missing",
-                "Install Shizuku from GitHub or Google Play to manage workspaces.",
+                "Shizuku manquant",
+                "Installez Shizuku pour créer un profil secondaire.",
                 Icons.Rounded.Security
             )
         }
@@ -96,12 +90,10 @@ fun ShizukuStatusBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, statusColor.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+            .border(1.dp, statusColor.copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
         color = statusColor.copy(alpha = 0.08f)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
-        ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -115,14 +107,14 @@ fun ShizukuStatusBanner(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(statusColor.copy(alpha = 0.2f)),
+                            .background(statusColor.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = statusColor,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -131,51 +123,48 @@ fun ShizukuStatusBanner(
                     Column {
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                IconButton(onClick = onRefresh) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("refresh_shizuku_button")
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh Status",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        contentDescription = "Actualiser Shizuku",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            AnimatedVisibility(visible = state !is ShizukuState.Authorized) {
+            AnimatedVisibility(visible = state is ShizukuState.RunningUnauthorized) {
                 Column {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onRequestPermission,
+                        colors = ButtonDefaults.buttonColors(containerColor = WarningAmber),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("grant_shizuku_button")
                     ) {
-                        OutlinedButton(
-                            onClick = onOpenOemGuide,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("OEM Troubleshooting", fontSize = 12.sp)
-                        }
-
-                        if (state is ShizukuState.RunningUnauthorized) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = onRequestPermission,
-                                colors = ButtonDefaults.buttonColors(containerColor = WarningAmber),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Grant Permission", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            }
-                        }
+                        Text(
+                            text = "Autoriser Shizuku",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }

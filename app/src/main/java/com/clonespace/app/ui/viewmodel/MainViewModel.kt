@@ -402,6 +402,12 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun refreshAppsIfNeeded(context: Context) {
+        if (allApps.value.isEmpty()) {
+            refreshApps(context)
+        }
+    }
+
     fun createWorkspace(context: Context, name: String, isManaged: Boolean = false) {
         viewModelScope.launch {
             _isLoading.value = true

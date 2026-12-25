@@ -48,7 +48,7 @@ fun BatchCloneDialog(
     onDismiss: () -> Unit,
     onStartBatchClone: (targetUserId: Int) -> Unit
 ) {
-    val nonOwnerProfiles = profiles.filter { !it.isOwner }
+    val nonOwnerProfiles = profiles.filter { it.isStandardSecondaryUser }
     var selectedTargetUserId by remember {
         mutableIntStateOf(nonOwnerProfiles.firstOrNull()?.id ?: -1)
     }
@@ -59,7 +59,7 @@ fun BatchCloneDialog(
         },
         title = {
             Text(
-                text = "Batch Clone (${selectedPackages.size} Apps)",
+                text = "Clonage par lot (${selectedPackages.size} apps)",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -68,7 +68,7 @@ fun BatchCloneDialog(
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (nonOwnerProfiles.isEmpty()) {
                     Text(
-                        text = "No secondary workspace found. Please create a new workspace first before cloning apps.",
+                        text = "Aucun Standard Secondary User trouvé. Créez d'abord un profil avant de cloner des applications.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -78,7 +78,7 @@ fun BatchCloneDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Cloning $progressCurrent of $progressTotal...",
+                            text = "Clonage $progressCurrent sur $progressTotal...",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -98,7 +98,7 @@ fun BatchCloneDialog(
                     }
                 } else {
                     Text(
-                        text = "Select the target workspace to install all ${selectedPackages.size} selected apps into:",
+                        text = "Sélectionnez le Standard Secondary User cible pour installer les ${selectedPackages.size} applications :",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

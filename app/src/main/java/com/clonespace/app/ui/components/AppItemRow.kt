@@ -69,8 +69,9 @@ fun AppItemRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    // Eligible target secondary profiles (non-owner)
-    val cloneableProfiles = profiles.filter { !it.isOwner }
+    // Eligible target profiles: strictly Standard Secondary User(s)
+    val cloneableProfiles = profiles.filter { it.isStandardSecondaryUser }
+    val primaryCloneTarget = cloneableProfiles.firstOrNull { !app.isInstalledIn(it.id) }
 
     // If currently filtering a specific profile
     val isInstalledInCurrentFilter = currentFilteredProfileId != null &&
@@ -180,19 +181,26 @@ fun AppItemRow(
                     )
                 }
 
-                // Quick Launch button if filtered to a secondary profile and installed
-                if (currentFilteredProfileId != null && isInstalledInCurrentFilter) {
+                // Quick 1-tap Clone button when a Standard Secondary User doesn't have this app yet
+                if (!isSelectionMode && currentFilteredProfileId == null && primaryCloneTarget != null) {
+                    FilledTonalButton(
+                        onClick = { onCloneToProfile(primaryCloneTarget.id, app.packageName) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Cloner", fontSize = 11.sp)
+                    }
+                } else if (currentFilteredProfileId != null && isInstalledInCurrentFilter) {
                     FilledTonalButton(
                         onClick = { onLaunchApp(currentFilteredProfileId, app.packageName) },
                         shape = RoundedCornerShape(10.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Launch",
+                            contentDescription = "Lancer",
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(2.dp))
-                        Text("Launch", fontSize = 11.sp)
+                        Text("Lancer", fontSize = 11.sp)
                     }
                 }
 
@@ -213,7 +221,7 @@ fun AppItemRow(
                         // Clone to options
                         if (cloneableProfiles.isNotEmpty()) {
                             Text(
-                                text = "Clone into Workspace:",
+                                text = "Cloner vers :",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -224,7 +232,7 @@ fun AppItemRow(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "${profile.name} (UID ${profile.id})${if (alreadyCloned) " [Already Cloned]" else ""}",
+                                            "${profile.name} (UID ${profile.id})${if (alreadyCloned) " [Déjà clonée]" else ""}",
                                             fontSize = 12.sp,
                                             fontWeight = if (alreadyCloned) FontWeight.Normal else FontWeight.Medium
                                         )

@@ -52,12 +52,17 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Prepare debug keystore
         run: |
           set -euo pipefail
           KEYSTORE_FILE="./debug.keystore"
           if [ -f "$KEYSTORE_FILE" ]; then
             echo "Existing ./debug.keystore found; skipping generation."
+          elif [ -f "./debug.keystore.base64" ]; then
+            echo "Decoding ./debug.keystore.base64 into ./debug.keystore..."
+            tr -d '[:space:]' < ./debug.keystore.base64 | base64 -d > "$KEYSTORE_FILE"
+            "${JAVA_HOME}/bin/keytool" -list -keystore "$KEYSTORE_FILE" -storepass android >/dev/null
+            echo "Decoded and verified ./debug.keystore from ./debug.keystore.base64."
           else
             echo "Generating temporary ./debug.keystore using Java 17 keytool..."
             "${JAVA_HOME}/bin/keytool" -genkeypair -v \
@@ -72,7 +77,7 @@ jobs:
           fi
 
           if [ ! -f "$KEYSTORE_FILE" ] || [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Failed to create ./debug.keystore."
+            echo "::error::Failed to prepare ./debug.keystore."
             exit 1
           fi
           echo "Confirmed ./debug.keystore exists."
@@ -197,7 +202,7 @@ jobs:
           - **Workflow Run Attempt:** ${GITHUB_RUN_ATTEMPT}
           - **Source Commit SHA:** ${GITHUB_SHA}
           - **Intended Use:** Testing only (not a Play Store production release)
-          - **Signing:** Signed only with a temporary debug keystore
+          - **Signing:** Signed with the repository debug keystore (`debug.keystore.base64`) when present
           EOF
           )"
 

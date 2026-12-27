@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AddHome
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -68,10 +70,12 @@ fun AppItemRow(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var quickCloneMenuExpanded by remember { mutableStateOf(false) }
 
-    // Eligible target profiles: strictly Standard Secondary User(s)
-    val cloneableProfiles = profiles.filter { it.isStandardSecondaryUser }
-    val primaryCloneTarget = cloneableProfiles.firstOrNull { !app.isInstalledIn(it.id) }
+    // Eligible target profiles: Standard Secondary User(s) + existing Double Messagerie / OEM Clone
+    val cloneableProfiles = profiles.filter { it.isCloneTarget }
+    val unclonedTargets = cloneableProfiles.filter { !app.isInstalledIn(it.id) }
+    val allowedProfileIds = profiles.map { it.id }.toSet()
 
     // If currently filtering a specific profile
     val isInstalledInCurrentFilter = currentFilteredProfileId != null &&
@@ -181,13 +185,64 @@ fun AppItemRow(
                     )
                 }
 
-                // Quick 1-tap Clone button when a Standard Secondary User doesn't have this app yet
-                if (!isSelectionMode && currentFilteredProfileId == null && primaryCloneTarget != null) {
-                    FilledTonalButton(
-                        onClick = { onCloneToProfile(primaryCloneTarget.id, app.packageName) },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Cloner", fontSize = 11.sp)
+                // Quick Clone button: 1-tap if only 1 target left, or target selector menu when multiple spaces exist
+                if (!isSelectionMode && currentFilteredProfileId == null && unclonedTargets.isNotEmpty()) {
+                    Box {
+                        FilledTonalButton(
+                            onClick = {
+                                if (unclonedTargets.size == 1) {
+                                    onCloneToProfile(unclonedTargets.first().id, app.packageName)
+                                } else {
+                                    quickCloneMenuExpanded = true
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Cloner", fontSize = 11.sp)
+                        }
+
+                        DropdownMenu(
+                            expanded = quickCloneMenuExpanded,
+                            onDismissRequest = { quickCloneMenuExpanded = false }
+                        ) {
+                            Text(
+                                text = "Cloner vers :",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            unclonedTargets.forEach { target ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "${target.displayLabel} (UID ${target.id} • ${target.type.badge})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (target.isDualMessenger) {
+                                                Icons.Rounded.ContentCopy
+                                            } else {
+                                                Icons.Rounded.AccountCircle
+                                            },
+                                            contentDescription = null,
+                                            tint = if (target.isDualMessenger) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        quickCloneMenuExpanded = false
+                                        onCloneToProfile(target.id, app.packageName)
+                                    }
+                                )
+                            }
+                        }
                     }
                 } else if (currentFilteredProfileId != null && isInstalledInCurrentFilter) {
                     FilledTonalButton(
@@ -232,9 +287,25 @@ fun AppItemRow(
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            "${profile.name} (UID ${profile.id})${if (alreadyCloned) " [Déjà clonée]" else ""}",
+                                            "${profile.displayLabel} (UID ${profile.id} • ${profile.type.badge})${if (alreadyCloned) " [Déjà clonée]" else ""}",
                                             fontSize = 12.sp,
                                             fontWeight = if (alreadyCloned) FontWeight.Normal else FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (profile.isDualMessenger) {
+                                                Icons.Rounded.ContentCopy
+                                            } else {
+                                                Icons.Rounded.AccountCircle
+                                            },
+                                            contentDescription = null,
+                                            tint = if (profile.isDualMessenger) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     },
                                     enabled = !alreadyCloned,
@@ -247,19 +318,22 @@ fun AppItemRow(
                         }
 
                         // Launch options
-                        val activeClones = app.installedProfileIds.filter { it != 0 }
+                        val activeClones = app.installedProfileIds.filter { uid ->
+                            uid != 0 && allowedProfileIds.contains(uid)
+                        }
                         if (activeClones.isNotEmpty()) {
                             Text(
-                                text = "Launch in Workspace:",
+                                text = "Lancer / Gérer :",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SuccessGreen,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
 
                             activeClones.forEach { uid ->
-                                val profileName = profiles.find { it.id == uid }?.name ?: "User $uid"
+                                val profile = profiles.find { it.id == uid }
+                                val profileName = profile?.displayLabel ?: "User $uid"
                                 DropdownMenuItem(
-                                    text = { Text("Launch in $profileName", fontSize = 12.sp) },
+                                    text = { Text("Lancer dans $profileName", fontSize = 12.sp) },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Rounded.PlayArrow,
@@ -275,7 +349,7 @@ fun AppItemRow(
                                 )
 
                                 DropdownMenuItem(
-                                    text = { Text("Add Home Shortcut ($profileName)", fontSize = 12.sp) },
+                                    text = { Text("Raccourci accueil ($profileName)", fontSize = 12.sp) },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Rounded.AddHome,
@@ -291,7 +365,7 @@ fun AppItemRow(
                                 )
 
                                 DropdownMenuItem(
-                                    text = { Text("Remove from $profileName", fontSize = 12.sp, color = ErrorRed) },
+                                    text = { Text("Retirer de $profileName", fontSize = 12.sp, color = ErrorRed) },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Rounded.DeleteOutline,
@@ -312,28 +386,40 @@ fun AppItemRow(
             }
 
             // Installed In Tags
-            if (app.installedProfileIds.isNotEmpty()) {
+            val visibleInstalledIds = app.installedProfileIds
+                .filter { uid -> uid == 0 || allowedProfileIds.contains(uid) }
+                .sorted()
+            if (visibleInstalledIds.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    app.installedProfileIds.sorted().forEach { uid ->
+                    visibleInstalledIds.forEach { uid ->
                         val p = profiles.find { it.id == uid }
-                        val label = if (uid == 0) "User 0 (Main)" else "${p?.name ?: "User $uid"} (U$uid)"
+                        val isDual = p?.isDualMessenger == true
+                        val label = when {
+                            uid == 0 -> "User 0 (Main)"
+                            isDual -> "${p?.displayLabel ?: "Double messagerie"} (U$uid)"
+                            else -> "${p?.displayLabel ?: "User $uid"} (U$uid)"
+                        }
                         Surface(
                             shape = CircleShape,
-                            color = if (uid == 0) {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                            color = when {
+                                uid == 0 -> MaterialTheme.colorScheme.surfaceVariant
+                                isDual -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                             }
                         ) {
                             Text(
                                 text = label,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (uid == 0) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                color = when {
+                                    uid == 0 -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    isDual -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                             )
                         }

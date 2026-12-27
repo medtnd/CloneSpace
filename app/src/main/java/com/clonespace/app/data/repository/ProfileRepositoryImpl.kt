@@ -662,7 +662,7 @@ class ProfileRepositoryImpl : ProfileRepository {
             val friendlyMsg = if (rawErr.contains("Maximum number", ignoreCase = true) || rawErr.contains("code 6", ignoreCase = true)) {
                 "Limite Samsung atteinte (max 1 Standard Secondary User autorisé). Profils existants : [$existingSummary]. " +
                     "Si un profil existe déjà, utilisez « Renouveler à Neuf » ou supprimez l'ancien profil ; " +
-                    "si Double messagerie (UID 95) occupe le slot Clone, désactivez Double messagerie dans Paramètres Samsung."
+                    "si Double messagerie (UID 95) occupe le slot Clone, vous pouvez soit cloner vos apps directement vers Double messagerie dans l'onglet Cloner, soit désactiver Double messagerie dans Paramètres Samsung."
             } else {
                 rawErr.trim()
             }

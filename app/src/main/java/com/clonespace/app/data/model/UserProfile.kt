@@ -28,6 +28,35 @@ data class UserProfile(
     val isStandardSecondaryUser: Boolean
         get() = type == ProfileType.SECONDARY && id > 0 && !isOwner
 
+    /**
+     * True for an existing Samsung Dual Messenger ("Double messagerie", UID 95) or OEM Dual/Clone Apps
+     * container. Never eligible for destructive reset/deletion by CloneSpace, but eligible as an app
+     * cloning target when already present on the device.
+     */
+    val isDualMessenger: Boolean
+        get() = type == ProfileType.OEM_CLONE && id > 0 && !isOwner
+
+    /**
+     * Profiles eligible as cloning targets in the Cloner tab and Batch Clone dialog:
+     * Standard Secondary User(s) and any existing Double Messagerie / OEM Clone space.
+     */
+    val isCloneTarget: Boolean
+        get() = isStandardSecondaryUser || isDualMessenger
+
+    /**
+     * Friendly display label for UI presentation (turns raw Samsung internal names like "DUAL_APP"
+     * into "Double messagerie").
+     */
+    val displayLabel: String
+        get() = when {
+            isDualMessenger && (
+                name.isBlank() ||
+                    name.equals("DUAL_APP", ignoreCase = true) ||
+                    name.equals("dual_app", ignoreCase = true)
+                ) -> "Double messagerie"
+            else -> name
+        }
+
     val isProfileOfOwner: Boolean
         get() = (flags and FLAG_PROFILE) != 0
 

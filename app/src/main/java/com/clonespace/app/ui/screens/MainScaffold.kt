@@ -67,12 +67,12 @@ fun MainScaffold(
     val isLoading by viewModel.isLoading.collectAsState()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
 
-    // Keep cloning strictly scoped to Owner (source) + Standard Secondary User(s) (target)
+    // Allow cloning to Standard Secondary User(s) and any existing Double Messagerie / OEM Clone space
     val allowedProfiles = remember(profiles) {
-        profiles.filter { it.isOwner || it.isStandardSecondaryUser }
+        profiles.filter { it.isOwner || it.isCloneTarget }
     }
-    val standardSecondaryProfiles = remember(profiles) {
-        profiles.filter { it.isStandardSecondaryUser }
+    val cloneTargetProfiles = remember(profiles) {
+        profiles.filter { it.isCloneTarget }
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -179,7 +179,11 @@ fun MainScaffold(
                     onResetProfileAsNew = { uid -> viewModel.resetProfileAsNew(context, uid) },
                     onStartProfile = { uid -> viewModel.startProfile(uid) },
                     onStopProfile = { uid -> viewModel.stopProfile(uid) },
-                    onDeleteProfile = { uid -> viewModel.deleteProfile(context, uid) }
+                    onDeleteProfile = { uid -> viewModel.deleteProfile(context, uid) },
+                    onOpenClonerClick = {
+                        viewModel.setSelectedProfileFilter(null)
+                        selectedTab = 1
+                    }
                 )
 
                 1 -> {
@@ -228,7 +232,7 @@ fun MainScaffold(
     if (showBatchCloneDialog) {
         BatchCloneDialog(
             selectedPackages = selectedPackages.toList(),
-            profiles = standardSecondaryProfiles,
+            profiles = cloneTargetProfiles,
             isProcessing = isBatchCloning,
             progressCurrent = batchCurrent,
             progressTotal = batchTotal,

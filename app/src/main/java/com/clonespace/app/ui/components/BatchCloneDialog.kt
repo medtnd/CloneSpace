@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -48,9 +49,9 @@ fun BatchCloneDialog(
     onDismiss: () -> Unit,
     onStartBatchClone: (targetUserId: Int) -> Unit
 ) {
-    val nonOwnerProfiles = profiles.filter { it.isStandardSecondaryUser }
-    var selectedTargetUserId by remember {
-        mutableIntStateOf(nonOwnerProfiles.firstOrNull()?.id ?: -1)
+    val targetProfiles = profiles.filter { it.isCloneTarget }
+    var selectedTargetUserId by remember(targetProfiles) {
+        mutableIntStateOf(targetProfiles.firstOrNull()?.id ?: -1)
     }
 
     AlertDialog(
@@ -66,9 +67,9 @@ fun BatchCloneDialog(
         },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                if (nonOwnerProfiles.isEmpty()) {
+                if (targetProfiles.isEmpty()) {
                     Text(
-                        text = "Aucun Standard Secondary User trouvé. Créez d'abord un profil avant de cloner des applications.",
+                        text = "Aucun espace cible trouvé (Standard Secondary User ou Double messagerie). Créez d'abord un profil ou activez Double messagerie avant de cloner des applications.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -98,15 +99,20 @@ fun BatchCloneDialog(
                     }
                 } else {
                     Text(
-                        text = "Sélectionnez le Standard Secondary User cible pour installer les ${selectedPackages.size} applications :",
+                        text = "Sélectionnez l'espace cible (Standard Secondary User ou Double messagerie) pour installer les ${selectedPackages.size} applications :",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    nonOwnerProfiles.forEach { profile ->
+                    targetProfiles.forEach { profile ->
                         val isSelected = selectedTargetUserId == profile.id
+                        val accentColor = if (profile.isDualMessenger) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -115,10 +121,10 @@ fun BatchCloneDialog(
                                 .clickable { selectedTargetUserId = profile.id }
                                 .border(
                                     1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                    if (isSelected) accentColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
                                     RoundedCornerShape(10.dp)
                                 ),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                            color = if (isSelected) accentColor.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
                         ) {
                             Row(
                                 modifier = Modifier.padding(10.dp),
@@ -130,15 +136,19 @@ fun BatchCloneDialog(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
+                                    imageVector = if (profile.isDualMessenger) {
+                                        Icons.Rounded.ContentCopy
+                                    } else {
+                                        Icons.Rounded.AccountCircle
+                                    },
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = accentColor,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Text(
-                                        text = "${profile.name} (UID ${profile.id})",
+                                        text = "${profile.displayLabel} (UID ${profile.id})",
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp
                                     )
@@ -155,7 +165,7 @@ fun BatchCloneDialog(
             }
         },
         confirmButton = {
-            if (!isProcessing && nonOwnerProfiles.isNotEmpty()) {
+            if (!isProcessing && targetProfiles.isNotEmpty()) {
                 Button(
                     onClick = {
                         if (selectedTargetUserId != -1) {
@@ -163,14 +173,14 @@ fun BatchCloneDialog(
                         }
                     }
                 ) {
-                    Text("Start Batch Clone")
+                    Text("Lancer le clonage")
                 }
             }
         },
         dismissButton = {
             if (!isProcessing) {
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel")
+                    Text("Annuler")
                 }
             }
         }

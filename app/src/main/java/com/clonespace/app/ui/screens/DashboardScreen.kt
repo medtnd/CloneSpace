@@ -25,11 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CopyAll
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +54,7 @@ import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.data.service.CrossProfileResetBridge
 import com.clonespace.app.ui.components.ProfileCard
 import com.clonespace.app.ui.components.ShizukuStatusBanner
+import com.clonespace.app.ui.theme.SuccessGreen
 
 private val INCLUDED_STARTER_LABELS = listOf(
     "Play Store",
@@ -73,10 +78,12 @@ fun DashboardScreen(
     onStartProfile: (Int) -> Unit,
     onStopProfile: (Int) -> Unit,
     onDeleteProfile: (Int) -> Unit,
+    onOpenClonerClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val currentUserId = CrossProfileResetBridge.currentAndroidUserId()
     val standardSecondaryUsers = profiles.filter { it.isStandardSecondaryUser }
+    val dualMessengerProfiles = profiles.filter { it.isDualMessenger }
     val canRunShizuku = shizukuState is ShizukuState.Authorized
 
     Box(
@@ -308,6 +315,165 @@ fun DashboardScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
+                            }
+                        }
+                    }
+
+                    if (dualMessengerProfiles.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Double messagerie détectée",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        items(dualMessengerProfiles, key = { "dual_${it.id}" }) { dualProfile ->
+                            val statusColor = if (dualProfile.isRunning) {
+                                SuccessGreen
+                            } else {
+                                MaterialTheme.colorScheme.outline
+                            }
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                                        RoundedCornerShape(20.dp)
+                                    ),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                )
+                            ) {
+                                Column(modifier = Modifier.padding(18.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f))
+                                                    .border(
+                                                        1.5.dp,
+                                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f),
+                                                        CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ContentCopy,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.secondary,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.width(12.dp))
+
+                                            Column {
+                                                Text(
+                                                    text = dualProfile.displayLabel,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "${dualProfile.type.displayName} • UID ${dualProfile.id}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = statusColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusColor)
+                                                )
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                Text(
+                                                    text = if (dualProfile.isRunning) "Actif" else "Arrêté",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = statusColor
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(10.dp))
+
+                                    Text(
+                                        text = "Boîte Double messagerie existante prête à recevoir des applications clonées depuis l'onglet Cloner (protégée contre le reset).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (!dualProfile.isRunning) {
+                                            FilledTonalButton(
+                                                onClick = { onStartProfile(dualProfile.id) },
+                                                enabled = canRunShizuku && !isLoading,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.testTag("start_dual_messenger_button_${dualProfile.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Démarrer", fontSize = 13.sp)
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = onOpenClonerClick,
+                                            enabled = canRunShizuku && !isLoading,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("clone_to_dual_messenger_button_${dualProfile.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CopyAll,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "Cloner vers cette boîte",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

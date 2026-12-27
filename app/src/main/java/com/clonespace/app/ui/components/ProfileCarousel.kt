@@ -92,7 +92,7 @@ fun ProfileCarousel(
                     else -> Icons.Rounded.AccountCircle
                 }
                 ProfileChipItem(
-                    label = profile.name,
+                    label = profile.displayLabel,
                     subtext = "UID ${profile.id} • ${profile.type.badge}",
                     isSelected = selectedProfileId == profile.id,
                     icon = icon,

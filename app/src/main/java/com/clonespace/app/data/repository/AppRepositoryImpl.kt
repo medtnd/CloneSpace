@@ -45,7 +45,7 @@ class AppRepositoryImpl : AppRepository {
             for (profile in profiles) {
                 if (profile.id == 0) {
                     profileAppMap[0] = user0PackageNames
-                } else if (profile.isRunning) {
+                } else if (profile.isRunning || profile.isCloneTarget) {
                     val profileCmd = "pm list packages --user ${profile.id}"
                     val result = ShellCommander.execute(profileCmd)
                     if (result.isSuccess) {
@@ -131,7 +131,9 @@ class AppRepositoryImpl : AppRepository {
         targetUserId: Int,
         packageName: String
     ): Result<Unit> {
-        val cmd = "pm install-existing --user $targetUserId $packageName ; pm enable --user $targetUserId $packageName 2>/dev/null || true"
+        val cmd = "(am start-user -w $targetUserId >/dev/null 2>&1 || true) ; " +
+            "(cmd package install-existing --user $targetUserId $packageName || pm install-existing --user $targetUserId $packageName) && " +
+            "(cmd package enable --user $targetUserId $packageName >/dev/null 2>&1 || true)"
         val result = ShellCommander.execute(cmd)
         return result.mapCatching {
             // Update local state flow
@@ -148,10 +150,14 @@ class AppRepositoryImpl : AppRepository {
         var successCount = 0
         val total = packageNames.size
 
+        // Ensure target profile (including Double Messagerie) is running once before batch cloning
+        ShellCommander.execute("am start-user -w $targetUserId >/dev/null 2>&1 || true")
+
         for ((index, pkg) in packageNames.withIndex()) {
             onProgress(index + 1, total, pkg)
             val result = ShellCommander.execute(
-                "pm install-existing --user $targetUserId $pkg ; pm enable --user $targetUserId $pkg 2>/dev/null || true"
+                "(cmd package install-existing --user $targetUserId $pkg || pm install-existing --user $targetUserId $pkg) && " +
+                    "(cmd package enable --user $targetUserId $pkg >/dev/null 2>&1 || true)"
             )
             if (result.isSuccess) {
                 successCount++

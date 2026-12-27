@@ -566,14 +566,24 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    private fun formatTargetProfileLabel(targetUserId: Int): String {
+        val profile = profiles.value.find { it.id == targetUserId }
+        return if (profile != null) {
+            "${profile.displayLabel} (UID ${profile.id})"
+        } else {
+            "UID $targetUserId"
+        }
+    }
+
     fun cloneApp(targetUserId: Int, packageName: String) {
         viewModelScope.launch {
+            val targetLabel = formatTargetProfileLabel(targetUserId)
             cloneAppUseCase.cloneSingle(targetUserId, packageName)
                 .onSuccess {
-                    _snackbarMessage.value = "Cloned $packageName to User $targetUserId"
+                    _snackbarMessage.value = "Application clonée vers $targetLabel : $packageName"
                 }
                 .onFailure {
-                    _snackbarMessage.value = "Clone failed: ${it.message}"
+                    _snackbarMessage.value = "Échec du clonage vers $targetLabel : ${it.message}"
                 }
         }
     }
@@ -581,6 +591,7 @@ class MainViewModel : ViewModel() {
     fun startBatchClone(targetUserId: Int, onComplete: () -> Unit) {
         val packagesToClone = _selectedPackages.value.toList()
         if (packagesToClone.isEmpty()) return
+        val targetLabel = formatTargetProfileLabel(targetUserId)
 
         viewModelScope.launch {
             _isBatchCloning.value = true
@@ -592,10 +603,10 @@ class MainViewModel : ViewModel() {
                 _batchTotal.value = total
                 _currentBatchPackage.value = pkg
             }.onSuccess { successCount ->
-                _snackbarMessage.value = "Batch cloned $successCount / ${packagesToClone.size} apps to User $targetUserId"
+                _snackbarMessage.value = "$successCount / ${packagesToClone.size} app(s) clonée(s) vers $targetLabel"
                 clearSelection()
             }.onFailure {
-                _snackbarMessage.value = "Batch clone failed: ${it.message}"
+                _snackbarMessage.value = "Échec du clonage par lot : ${it.message}"
             }
 
             _isBatchCloning.value = false
@@ -605,18 +616,20 @@ class MainViewModel : ViewModel() {
 
     fun removeClone(targetUserId: Int, packageName: String) {
         viewModelScope.launch {
+            val targetLabel = formatTargetProfileLabel(targetUserId)
             cloneAppUseCase.removeClone(targetUserId, packageName)
                 .onSuccess {
-                    _snackbarMessage.value = "Removed $packageName from User $targetUserId"
+                    _snackbarMessage.value = "Retirée de $targetLabel : $packageName"
                 }
                 .onFailure {
-                    _snackbarMessage.value = "Remove failed: ${it.message}"
+                    _snackbarMessage.value = "Échec de la suppression : ${it.message}"
                 }
         }
     }
 
     fun launchApp(targetUserId: Int, packageName: String, context: Context? = null) {
         viewModelScope.launch {
+            val targetLabel = formatTargetProfileLabel(targetUserId)
             val appLabel = allApps.value.find { it.packageName == packageName }?.appLabel
             if (context != null && targetUserId != 0) {
                 try {
@@ -626,7 +639,7 @@ class MainViewModel : ViewModel() {
                         packageName = packageName,
                         appLabel = appLabel
                     )
-                    _snackbarMessage.value = "Launched $packageName in User $targetUserId"
+                    _snackbarMessage.value = "Lancement dans $targetLabel : ${appLabel ?: packageName}"
                     return@launch
                 } catch (_: Throwable) {
                     // Fallback to direct shell launch
@@ -634,10 +647,10 @@ class MainViewModel : ViewModel() {
             }
             launchClonedAppUseCase(targetUserId, packageName)
                 .onSuccess {
-                    _snackbarMessage.value = "Launched $packageName in User $targetUserId"
+                    _snackbarMessage.value = "Lancement dans $targetLabel : ${appLabel ?: packageName}"
                 }
                 .onFailure {
-                    _snackbarMessage.value = "Launch error: ${it.message}"
+                    _snackbarMessage.value = "Erreur de lancement : ${it.message}"
                 }
         }
     }

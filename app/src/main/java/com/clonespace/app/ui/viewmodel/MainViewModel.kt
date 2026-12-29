@@ -411,30 +411,32 @@ class MainViewModel : ViewModel() {
     fun createWorkspace(context: Context, name: String, isManaged: Boolean = false) {
         viewModelScope.launch {
             _isLoading.value = true
+            val startMs = System.currentTimeMillis()
             _snackbarMessage.value = "Création du Standard Secondary User et blocage des apps inutiles..."
             createProfileUseCase(name, false)
                 .onSuccess { newProfile ->
                     val standardOnly = listOf(newProfile)
+                    val knownThirdParty = ProfileRepositoryImpl.lastInstalledStarterThirdPartyPackages
                     coroutineScope {
                         val shieldJob = async {
                             DeviceIdentityShieldManager.activateMaxIsolationFortress(
                                 context = context,
                                 profiles = standardOnly,
                                 hardResetApps = false,
-                                runLiveVerification = false
+                                runLiveVerification = false,
+                                knownThirdPartyPackages = knownThirdParty,
+                                isFreshProfile = true
                             )
                         }
                         val vpnJob = async {
-                            PersonalVpnBridgeManager.refreshVpnStatus(context)
-                            if (vpnState.value.isBridgeEnabled) {
-                                PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
-                            }
+                            PersonalVpnBridgeManager.ensureVpnForNewProfileFast(context, newProfile.id)
                         }
                         shieldJob.await()
                         vpnJob.await()
                     }
+                    val secs = String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - startMs) / 1000.0)
                     _snackbarMessage.value =
-                        "Standard Secondary User « ${newProfile.name} » créé (UID ${newProfile.id}) • Apps inutiles retirées avant le démarrage."
+                        "Standard Secondary User « ${newProfile.name} » créé en ${secs}s (UID ${newProfile.id}) • Apps inutiles retirées."
                 }
                 .onFailure {
                     _snackbarMessage.value = "Erreur création : ${it.message}"
@@ -487,10 +489,63 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun expressResetProfile(context: Context, userId: Int? = null) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            _snackbarMessage.value = "Reset Express en cours (SSAID, données apps, GSF/GMS & identité)..."
+
+            if (com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
+                com.clonespace.app.data.service.CrossProfileResetBridge.triggerExpressResetFromAnyProfile(context, userId)
+                    .onSuccess { msg ->
+                        _snackbarMessage.value = msg
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "Erreur Reset Express : ${err.message}"
+                    }
+                _isLoading.value = false
+                return@launch
+            }
+
+            val standardSecondaries = profiles.value.filter { it.isStandardSecondaryUser }
+            val targetUid = if (userId != null && userId != 0) {
+                val target = profiles.value.find { it.id == userId }
+                if (target == null || !target.isStandardSecondaryUser) {
+                    val label = target?.type?.displayName ?: "profil non autorisé"
+                    _snackbarMessage.value =
+                        "Sécurité : Le Reset Express est réservé uniquement au Standard Secondary User (bloqué sur $label)."
+                    _isLoading.value = false
+                    return@launch
+                }
+                target.id
+            } else {
+                standardSecondaries.firstOrNull()?.id
+            }
+
+            if (targetUid == null) {
+                _snackbarMessage.value = "Aucun Standard Secondary User existant. Créez-en un d'abord."
+                _isLoading.value = false
+                return@launch
+            }
+
+            manageProfileStateUseCase.expressReset(targetUid, context)
+                .onSuccess { res ->
+                    val secs = String.format(java.util.Locale.US, "%.1f", res.durationMs / 1000.0)
+                    _snackbarMessage.value =
+                        "Reset Express terminé en ${secs}s • UID ${res.profile.id} (${res.alias.rotatedPackagesCount} app(s) régénérée(s), ANDROID_ID ${res.alias.mockedAndroidId.take(8)}…)"
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur Reset Express : ${err.message}"
+                }
+
+            _isLoading.value = false
+        }
+    }
+
     fun resetProfileAsNew(context: Context, userId: Int? = null) {
         viewModelScope.launch {
             _isLoading.value = true
-            _snackbarMessage.value = "Destruction de l'ancien profil et création d'un Nouveau Téléphone complet en cours..."
+            val startMs = System.currentTimeMillis()
+            _snackbarMessage.value = "Renouvellement rapide en Nouveau Téléphone en cours..."
 
             if (com.clonespace.app.data.service.CrossProfileResetBridge.isRunningInSecondaryProfile()) {
                 com.clonespace.app.data.service.CrossProfileResetBridge.triggerResetFromAnyProfile(context, userId)
@@ -529,21 +584,21 @@ class MainViewModel : ViewModel() {
 
             result.onSuccess { newProfile ->
                 val standardOnly = listOf(newProfile)
-                // Apply Maximum Isolation Fortress and Direct VPN coverage concurrently
+                val knownThirdParty = ProfileRepositoryImpl.lastInstalledStarterThirdPartyPackages
+                // Apply fast Identity Shield + fast Direct VPN routing concurrently (zero redundant dumpsys/probes)
                 coroutineScope {
                     val shieldJob = async {
                         DeviceIdentityShieldManager.activateMaxIsolationFortress(
                             context = context,
                             profiles = standardOnly,
                             hardResetApps = false,
-                            runLiveVerification = false
+                            runLiveVerification = false,
+                            knownThirdPartyPackages = knownThirdParty,
+                            isFreshProfile = true
                         )
                     }
                     val vpnJob = async {
-                        PersonalVpnBridgeManager.refreshVpnStatus(context)
-                        if (vpnState.value.isBridgeEnabled) {
-                            PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
-                        }
+                        PersonalVpnBridgeManager.ensureVpnForNewProfileFast(context, newProfile.id)
                     }
                     shieldJob.await()
                     vpnJob.await()
@@ -551,12 +606,15 @@ class MainViewModel : ViewModel() {
                 if (_selectedProfileFilter.value != null && _selectedProfileFilter.value != 0) {
                     _selectedProfileFilter.value = newProfile.id
                 }
+                val secs = String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - startMs) / 1000.0)
                 val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
                 _snackbarMessage.value =
-                    "Nouveau Téléphone '${newProfile.name}' créé (Standard Secondary User UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
-                // Refresh 300+ app list in background without delaying reset completion!
-                viewModelScope.launch {
-                    getInstalledAppsUseCase(context, profiles.value, _includeSystemApps.value)
+                    "Nouveau Téléphone '${newProfile.name}' prêt en ${secs}s (UID ${newProfile.id}, SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
+                // Refresh app list in background only if user already loaded the Cloner tab
+                if (allApps.value.isNotEmpty()) {
+                    viewModelScope.launch {
+                        getInstalledAppsUseCase(context, profiles.value, _includeSystemApps.value)
+                    }
                 }
             }.onFailure { err ->
                 _snackbarMessage.value = "Erreur renouvellement du profil : ${err.message}"

@@ -177,6 +177,7 @@ fun MainScaffold(
                     onRefresh = { viewModel.refreshShizuku(context) },
                     onCreateProfileClick = { showCreateProfileDialog = true },
                     onResetProfileAsNew = { uid -> viewModel.resetProfileAsNew(context, uid) },
+                    onExpressResetProfile = { uid -> viewModel.expressResetProfile(context, uid) },
                     onStartProfile = { uid -> viewModel.startProfile(uid) },
                     onStopProfile = { uid -> viewModel.stopProfile(uid) },
                     onDeleteProfile = { uid -> viewModel.deleteProfile(context, uid) },

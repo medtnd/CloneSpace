@@ -82,7 +82,19 @@ object CrossProfileResetBridge {
             val writer = PrintWriter(socket.getOutputStream(), true)
 
             val line = reader.readLine()?.trim().orEmpty()
-            if (line.startsWith("RESET_FROM_SECONDARY:")) {
+            if (line.startsWith("EXPRESS_RESET_FROM_SECONDARY:") || line.startsWith("EXPRESS_RESET:")) {
+                val requestedUid = line.substringAfter(":").trim().toIntOrNull()
+                val res = executeExpressReset(
+                    context = appContext,
+                    requestedUserId = requestedUid
+                )
+                res.onSuccess { msg ->
+                    writer.println("OK:$msg")
+                }.onFailure { err ->
+                    writer.println("ERR:${err.message ?: "Erreur lors du Reset Express"}")
+                }
+                writer.flush()
+            } else if (line.startsWith("RESET_FROM_SECONDARY:")) {
                 val requestedUid = line.substringAfter("RESET_FROM_SECONDARY:").trim().toIntOrNull()
                 val repo = ProfileRepositoryImpl()
                 val currentProfiles = repo.refreshProfilesInternal(syncComponents = false).getOrDefault(emptyList())
@@ -97,12 +109,11 @@ object CrossProfileResetBridge {
                 }
 
                 writer.println(
-                    "OK:Destruction complète du Standard Secondary User (UID ${requestedProfile.id}) et création d'un NOUVEAU TÉLÉPHONE (nouvel UID, nouveau userkey ANDROID_ID/SSAID, nouveau KeyStore & stockage vierge)... Basculement automatique vers le nouveau profil dans quelques secondes !"
+                    "OK:Renouvellement rapide du Standard Secondary User (UID ${requestedProfile.id}) en Nouveau Téléphone en cours..."
                 )
                 writer.flush()
-                // Launch full destruction + brand-new user creation + auto-switch in User 0's persistent scope
+                // Launch full destruction + brand-new user creation + auto-switch immediately in User 0's persistent scope
                 scope.launch {
-                    kotlinx.coroutines.delay(150)
                     executeFullPhoneRenewal(
                         context = appContext,
                         requestedUserId = requestedProfile.id,
@@ -131,6 +142,95 @@ object CrossProfileResetBridge {
                 socket.close()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    /**
+     * Triggers near-instant (~0.5-1s) Express Reset from either User 0 or inside a secondary profile.
+     * Strictly restricted to Standard Secondary Users.
+     */
+    suspend fun triggerExpressResetFromAnyProfile(
+        context: Context,
+        explicitTargetUserId: Int? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val myUserId = currentAndroidUserId()
+        val fromSecondary = myUserId != 0
+        val targetUid = explicitTargetUserId?.takeIf { it != 0 }
+            ?: if (fromSecondary) myUserId else null
+
+        if (!fromSecondary && ShizukuManager.isAuthorized()) {
+            return@withContext executeExpressReset(
+                context = context,
+                requestedUserId = targetUid
+            )
+        }
+
+        return@withContext try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(InetAddress.getByName("127.0.0.1"), BRIDGE_PORT), 5000)
+                socket.soTimeout = 45000
+                val writer = PrintWriter(socket.getOutputStream(), true)
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+
+                if (fromSecondary) {
+                    writer.println("EXPRESS_RESET_FROM_SECONDARY:${targetUid ?: myUserId}")
+                } else {
+                    writer.println("EXPRESS_RESET:${targetUid ?: ""}")
+                }
+                val response = reader.readLine().orEmpty()
+                if (response.startsWith("OK:")) {
+                    Result.success(response.removePrefix("OK:"))
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            response.removePrefix("ERR:").ifBlank {
+                                "Impossible de joindre le service Shizuku du profil principal."
+                            }
+                        )
+                    )
+                }
+            }
+        } catch (e: Throwable) {
+            if (ShizukuManager.isAuthorized()) {
+                return@withContext executeExpressReset(
+                    context = context,
+                    requestedUserId = targetUid
+                )
+            }
+            Result.failure(
+                IllegalStateException(
+                    "Ouvrez une fois CloneSpace dans le profil principal (avec Shizuku actif) pour activer le pont de Reset Express (${e.message})."
+                )
+            )
+        }
+    }
+
+    suspend fun executeExpressReset(
+        context: Context,
+        requestedUserId: Int?,
+        existingRepo: ProfileRepositoryImpl? = null
+    ): Result<String> {
+        return runCatching {
+            val repo = existingRepo ?: ProfileRepositoryImpl()
+            val profiles = repo.refreshProfilesInternal(syncComponents = false).getOrDefault(emptyList())
+            val standardSecondaryProfiles = profiles.filter { it.isStandardSecondaryUser }
+            val targetUid = if (requestedUserId != null && requestedUserId != 0) {
+                val matched = profiles.find { it.id == requestedUserId }
+                if (matched == null || !matched.isStandardSecondaryUser) {
+                    val label = matched?.type?.displayName ?: "profil non autorisé"
+                    throw IllegalStateException(
+                        "Sécurité : Le Reset Express est réservé uniquement au Standard Secondary User (bloqué sur $label — UID $requestedUserId)."
+                    )
+                }
+                matched.id
+            } else {
+                standardSecondaryProfiles.firstOrNull()?.id
+                    ?: throw IllegalStateException("Aucun Standard Secondary User existant pour le Reset Express.")
+            }
+
+            val res = repo.expressResetProfile(targetUid, context).getOrThrow()
+            val secs = String.format(java.util.Locale.US, "%.1f", res.durationMs / 1000.0)
+            "Reset Express terminé en ${secs}s (UID ${res.profile.id}, ${res.alias.rotatedPackagesCount} app(s) régénérée(s), ANDROID_ID ${res.alias.mockedAndroidId.take(8)}…) !"
         }
     }
 
@@ -209,6 +309,7 @@ object CrossProfileResetBridge {
         existingRepo: ProfileRepositoryImpl? = null
     ): Result<String> {
         return runCatching {
+            val startMs = System.currentTimeMillis()
             val repo = existingRepo ?: ProfileRepositoryImpl()
             val targetUid = if (existingRepo != null && requestedUserId != null && requestedUserId != 0) {
                 requestedUserId
@@ -237,21 +338,21 @@ object CrossProfileResetBridge {
             }
 
             val standardOnly = listOf(newProfile)
-            // Apply full 15-vector New Phone Identity Shield and Direct VPN bridge concurrently
+            val knownThirdParty = ProfileRepositoryImpl.lastInstalledStarterThirdPartyPackages
+            // Apply fast Identity Shield + fast Direct VPN routing concurrently (zero redundant dumpsys/probes)
             coroutineScope {
                 val shieldJob = async {
                     DeviceIdentityShieldManager.activateMaxIsolationFortress(
                         context = context,
                         profiles = standardOnly,
                         hardResetApps = false,
-                        runLiveVerification = false
+                        runLiveVerification = false,
+                        knownThirdPartyPackages = knownThirdParty,
+                        isFreshProfile = true
                     )
                 }
                 val vpnJob = async {
-                    PersonalVpnBridgeManager.refreshVpnStatus(context)
-                    if (PersonalVpnBridgeManager.state.value.isBridgeEnabled) {
-                        PersonalVpnBridgeManager.enableVpnBridgeForProfiles(context, standardOnly)
-                    }
+                    PersonalVpnBridgeManager.ensureVpnForNewProfileFast(context, newProfile.id)
                 }
                 shieldJob.await()
                 vpnJob.await()
@@ -263,8 +364,9 @@ object CrossProfileResetBridge {
                 )
             }
 
+            val secs = String.format(java.util.Locale.US, "%.1f", (System.currentTimeMillis() - startMs) / 1000.0)
             val alias = DeviceIdentityShieldManager.state.value.shieldedProfiles[newProfile.id]
-            "Nouveau Téléphone '${newProfile.name}' créé (Standard Secondary User UID ${newProfile.id}, Nouveau userkey SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore 100% vierges) !"
+            "Nouveau Téléphone '${newProfile.name}' prêt en ${secs}s (UID ${newProfile.id}, SSAID ${alias?.mockedAndroidId?.take(8) ?: "neuf"}…, Stockage & KeyStore vierges) !"
         }
     }
 }

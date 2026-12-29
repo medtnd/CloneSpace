@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -58,6 +59,7 @@ fun ProfileCard(
     identityAlias: ProfileIdentityAlias? = null,
     onRotateIdentity: ((Int) -> Unit)? = null,
     onResetAsNew: ((Int) -> Unit)? = null,
+    onExpressReset: ((Int) -> Unit)? = null,
     onStart: (Int) -> Unit,
     onStop: (Int) -> Unit,
     onDelete: (Int) -> Unit,
@@ -177,6 +179,30 @@ fun ProfileCard(
                         text = "Renouveler à neuf (1-Clic)",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (profile.isStandardSecondaryUser && onExpressReset != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                FilledTonalButton(
+                    onClick = { onExpressReset(profile.id) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("express_reset_profile_button_${profile.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Reset Express (~1s • SSAID & Données)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

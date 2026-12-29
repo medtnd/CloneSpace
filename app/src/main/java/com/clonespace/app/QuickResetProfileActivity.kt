@@ -21,12 +21,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -73,14 +75,14 @@ class QuickResetProfileActivity : ComponentActivity() {
                 var isResetting by remember { mutableStateOf(true) }
                 var isSuccess by remember { mutableStateOf(false) }
                 var statusText by remember {
-                    mutableStateOf("Destruction du profil actuel (UID $currentUid) et création d'un NOUVEAU TÉLÉPHONE complet en cours...\nNouveau userId, nouveau userkey ANDROID_ID / SSAID, nouveau KeyStore & stockage 100% vierge.")
+                    mutableStateOf("Renouvellement rapide du profil actuel (UID $currentUid) en Nouveau Téléphone en cours...")
                 }
 
                 fun runReset() {
                     scope.launch {
                         isResetting = true
                         statusText =
-                            "Renouvellement complet en Nouveau Téléphone en cours...\nSuppression de l'ancien profil et création d'un nouvel utilisateur Android vierge avec basculement automatique..."
+                            "Renouvellement complet en Nouveau Téléphone en cours...\nDestruction de l'ancien profil et création d'un nouvel utilisateur Android vierge..."
                         val result = CrossProfileResetBridge.triggerResetFromAnyProfile(context)
                         result.onSuccess { msg ->
                             isSuccess = true
@@ -88,6 +90,23 @@ class QuickResetProfileActivity : ComponentActivity() {
                         }.onFailure { err ->
                             isSuccess = false
                             statusText = err.message ?: "Erreur lors du renouvellement du profil."
+                        }
+                        isResetting = false
+                    }
+                }
+
+                fun runExpressReset() {
+                    scope.launch {
+                        isResetting = true
+                        statusText =
+                            "Reset Express (~1s) en cours...\nRégénération SSAID, purge données apps/GSF/GMS et rotation d'identité..."
+                        val result = CrossProfileResetBridge.triggerExpressResetFromAnyProfile(context)
+                        result.onSuccess { msg ->
+                            isSuccess = true
+                            statusText = msg
+                        }.onFailure { err ->
+                            isSuccess = false
+                            statusText = err.message ?: "Erreur lors du Reset Express."
                         }
                         isResetting = false
                     }
@@ -149,11 +168,11 @@ class QuickResetProfileActivity : ComponentActivity() {
 
                             Text(
                                 text = if (isResetting) {
-                                    "Création d'un Nouveau Téléphone..."
+                                    "Renouvellement en cours..."
                                 } else if (isSuccess) {
-                                    "Nouveau Téléphone Prêt !"
+                                    "Profil Prêt !"
                                 } else {
-                                    "Renouvellement Nouveau Téléphone"
+                                    "Renouvellement Profil"
                                 },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
@@ -187,9 +206,29 @@ class QuickResetProfileActivity : ComponentActivity() {
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Renouveler comme Nouveau Téléphone (1-Clic)",
+                                        text = "Nouveau Téléphone (Complet)",
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = { runExpressReset() },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("quick_express_reset_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Reset Express (~1s • SSAID & Données)",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
                                     )
                                 }
 

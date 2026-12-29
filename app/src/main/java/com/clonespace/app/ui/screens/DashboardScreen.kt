@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CopyAll
@@ -75,6 +76,7 @@ fun DashboardScreen(
     onRefresh: () -> Unit,
     onCreateProfileClick: () -> Unit,
     onResetProfileAsNew: (Int?) -> Unit,
+    onExpressResetProfile: (Int?) -> Unit = {},
     onStartProfile: (Int) -> Unit,
     onStopProfile: (Int) -> Unit,
     onDeleteProfile: (Int) -> Unit,
@@ -191,6 +193,30 @@ fun DashboardScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                FilledTonalButton(
+                                    onClick = { onExpressResetProfile(currentUserId) },
+                                    enabled = !isLoading,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("in_profile_express_reset_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Reset Express (~1s • SSAID & Données)",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -288,6 +314,7 @@ fun DashboardScreen(
                             ProfileCard(
                                 profile = profile,
                                 onResetAsNew = { uid -> onResetProfileAsNew(uid) },
+                                onExpressReset = { uid -> onExpressResetProfile(uid) },
                                 onStart = onStartProfile,
                                 onStop = onStopProfile,
                                 onDelete = onDeleteProfile

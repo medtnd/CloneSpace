@@ -165,6 +165,74 @@ object PersonalVpnBridgeManager {
     }
 
     /**
+     * Ultra-fast VPN check & direct routing ensure for a newly created profile during renewal.
+     * Avoids slow `dumpsys vpn_management` calls by checking ConnectivityManager in-process
+     * and applying routing rules in a single parallel shell command only when needed.
+     */
+    suspend fun ensureVpnForNewProfileFast(
+        context: Context,
+        newUserId: Int
+    ): PersonalVpnState {
+        val current = _state.value
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        var vpnActive = current.isPersonalVpnActive
+        var iface = current.vpnInterfaceName.ifBlank { "tun0" }
+
+        if (cm != null) {
+            var found = false
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    found = true
+                    val linkProps = cm.getLinkProperties(network)
+                    if (!linkProps?.interfaceName.isNullOrBlank()) {
+                        iface = linkProps?.interfaceName ?: iface
+                    }
+                    break
+                }
+            }
+            vpnActive = found
+        }
+
+        val shouldApplyBridge = current.isBridgeEnabled || vpnActive
+        if (!shouldApplyBridge || !ShizukuManager.isAuthorized()) {
+            return current
+        }
+
+        if (current.useDirectModeWithoutTunnel) {
+            stopLocalVpnRelayServer()
+            val uidStart = newUserId * 100000
+            val uidEnd = uidStart + 99999
+            ShellCommander.execute(
+                "(settings delete --user $newUserId global http_proxy >/dev/null 2>&1 ; " +
+                    "settings delete --user $newUserId secure http_proxy >/dev/null 2>&1 ; " +
+                    "settings delete --user $newUserId system http_proxy >/dev/null 2>&1) & " +
+                    "(ip rule add from all fwmark 0x0/0x20000 iif lo uidrange $uidStart-$uidEnd lookup $iface pref 12000 2>/dev/null || true ; " +
+                    "ip rule add from all uidrange $uidStart-$uidEnd lookup $iface pref 11500 2>/dev/null || true) & wait"
+            )
+            val allCovered = current.coveredProfileIds + newUserId
+            val updated = current.copy(
+                isPersonalVpnActive = vpnActive,
+                vpnInterfaceName = iface,
+                isBridgeEnabled = true,
+                coveredProfileIds = allCovered,
+                routingModeLabel = "Direct Sans Tunnel (Natif $iface)"
+            )
+            _state.value = updated
+            return updated
+        }
+
+        val dummyProfile = UserProfile(
+            id = newUserId,
+            name = "U$newUserId",
+            flags = 0,
+            type = com.clonespace.app.data.model.ProfileType.SECONDARY,
+            isRunning = true
+        )
+        return enableVpnBridgeForProfiles(context, listOf(dummyProfile)).getOrDefault(current)
+    }
+
+    /**
      * Enables VPN coverage for secondary profiles:
      * - By default (`useDirectModeWithoutTunnel == true`): Uses Direct Native Routing WITHOUT any local tunnel/proxy.
      *   Removes any proxy settings so apps use direct sockets, links the profile's network routing to User 0's
@@ -188,30 +256,30 @@ object PersonalVpnBridgeManager {
             stopLocalVpnRelayServer()
 
             if (ShizukuManager.isAuthorized()) {
-                val commands = mutableListOf(
-                    "settings put global http_proxy :0",
-                    "settings delete global http_proxy",
-                    "settings delete global global_http_proxy_host",
-                    "settings delete global global_http_proxy_port"
+                val script = StringBuilder(
+                    "(settings put global http_proxy :0 >/dev/null 2>&1 ; " +
+                        "settings delete global http_proxy >/dev/null 2>&1 ; " +
+                        "settings delete global global_http_proxy_host >/dev/null 2>&1 ; " +
+                        "settings delete global global_http_proxy_port >/dev/null 2>&1) & "
                 )
                 for (uid in targetIds) {
                     val uidStart = uid * 100000
                     val uidEnd = uidStart + 99999
-                    // Clear any proxy in the secondary user so it routes directly
-                    commands.add("settings put --user $uid global http_proxy :0")
-                    commands.add("settings delete --user $uid global http_proxy")
-                    commands.add("settings delete --user $uid secure http_proxy")
-                    commands.add("settings delete --user $uid system http_proxy")
-                    // Inject direct kernel uidrange rules into User 0's VPN interface table (succeeds on Root or if already inherited via --profileOf 0)
-                    commands.add("ip rule add from all fwmark 0x0/0x20000 iif lo uidrange $uidStart-$uidEnd lookup $iface pref 12000 2>/dev/null || true")
-                    commands.add("ip rule add from all uidrange $uidStart-$uidEnd lookup $iface pref 11500 2>/dev/null || true")
+                    script.append(
+                        "(settings put --user $uid global http_proxy :0 >/dev/null 2>&1 ; " +
+                            "settings delete --user $uid global http_proxy >/dev/null 2>&1 ; " +
+                            "settings delete --user $uid secure http_proxy >/dev/null 2>&1 ; " +
+                            "settings delete --user $uid system http_proxy >/dev/null 2>&1 ; " +
+                            "ip rule add from all fwmark 0x0/0x20000 iif lo uidrange $uidStart-$uidEnd lookup $iface pref 12000 2>/dev/null || true ; " +
+                            "ip rule add from all uidrange $uidStart-$uidEnd lookup $iface pref 11500 2>/dev/null || true) & "
+                    )
                 }
-                ShellCommander.execute(commands.joinToString(" ; "))
+                script.append("wait")
+                ShellCommander.execute(script.toString())
             }
 
-            val refreshed = refreshVpnStatus(context)
-            val allCovered = (targetIds + refreshed.nativeKernelCoveredProfileIds).toSet()
-            val newState = refreshed.copy(
+            val allCovered = (targetIds + vpnStatus.nativeKernelCoveredProfileIds).toSet()
+            val newState = vpnStatus.copy(
                 isBridgeEnabled = true,
                 coveredProfileIds = allCovered,
                 routingModeLabel = "Direct Sans Tunnel (Natif $iface)",

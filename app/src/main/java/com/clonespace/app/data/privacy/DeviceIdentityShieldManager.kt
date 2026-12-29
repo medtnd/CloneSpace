@@ -207,6 +207,24 @@ object DeviceIdentityShieldManager {
         _state.value = _state.value.copy(strictAppOpsSensorClipboardLock = enabled)
     }
 
+    @Volatile
+    private var cachedIsRoot: Boolean? = null
+
+    private suspend fun resolveIsRootCached(): Boolean {
+        cachedIsRoot?.let { return it }
+        val isRoot = runCatching {
+            if (ShizukuManager.isAuthorized()) {
+                ShellCommander.execute("id -u").getOrNull()?.trim() == "0"
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (ShizukuManager.isAuthorized()) {
+            cachedIsRoot = isRoot
+        }
+        return isRoot
+    }
+
     /**
      * Enables all maximum isolation protections at once and applies them across all secondary profiles,
      * while freezing unused background instances in User 0 / other profiles to prevent simultaneous correlation.
@@ -215,7 +233,9 @@ object DeviceIdentityShieldManager {
         context: Context,
         profiles: List<UserProfile>,
         hardResetApps: Boolean = false,
-        runLiveVerification: Boolean = false
+        runLiveVerification: Boolean = false,
+        knownThirdPartyPackages: List<String>? = null,
+        isFreshProfile: Boolean = false
     ): Result<IdentityShieldState> = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(
             maxIsolationMode = true,
@@ -230,7 +250,9 @@ object DeviceIdentityShieldManager {
             context = context,
             profiles = profiles,
             hardResetApps = hardResetApps,
-            runLiveVerification = runLiveVerification
+            runLiveVerification = runLiveVerification,
+            knownThirdPartyPackages = knownThirdPartyPackages,
+            isFreshProfile = isFreshProfile
         )
     }
 
@@ -291,6 +313,7 @@ object DeviceIdentityShieldManager {
                     .toMap()
 
                 isRoot = kv["UID"] == "0"
+                cachedIsRoot = isRoot
 
                 val u0Ssaid = kv["U0_SSAID"].orEmpty()
                 val u10Ssaid = kv["U10_SSAID"].orEmpty()
@@ -419,10 +442,12 @@ object DeviceIdentityShieldManager {
         context: Context,
         profiles: List<UserProfile>,
         hardResetApps: Boolean = false,
-        runLiveVerification: Boolean = false
+        runLiveVerification: Boolean = false,
+        knownThirdPartyPackages: List<String>? = null,
+        isFreshProfile: Boolean = false
     ): Result<IdentityShieldState> = withContext(Dispatchers.IO) {
         runCatching {
-            if (_state.value.user0AndroidIdPreview == "Inconnu") {
+            if (!isFreshProfile && _state.value.user0AndroidIdPreview == "Inconnu") {
                 inspectLocalIdentity(context)
             }
             val secondaryProfiles = profiles.filter { it.id != 0 }
@@ -441,7 +466,9 @@ object DeviceIdentityShieldManager {
                 val alias = applyShieldToSingleProfileInternal(
                     profileId = profile.id,
                     profileIndex = index,
-                    hardResetClonedApps = hardResetApps
+                    hardResetClonedApps = hardResetApps,
+                    knownThirdPartyPackages = if (secondaryProfiles.size == 1) knownThirdPartyPackages else null,
+                    isFreshProfile = isFreshProfile
                 )
                 updatedMap[profile.id] = alias
             }
@@ -486,11 +513,133 @@ object DeviceIdentityShieldManager {
         }
     }
 
+    /**
+     * Near-instant (~0.5-1s) in-place Express Reset for an existing Standard Secondary User:
+     * Executes EVERYTHING in ONE single parallelized Shizuku shell call without `pm remove-user` / `pm create-user`:
+     * - Uninstalls + re-installs (`install-existing`) every 3rd-party app (forces brand-new per-app 64-bit SSAID + wipes app KeyStore & data)
+     * - Purges GSF, GMS, Play Store, external storage & clipboards
+     * - Rotates ANDROID_ID, Advertising ID, Device/BT name, FontScale, UI metrics, and Disk Entropy
+     * - Re-applies anti-kill & privacy AppOps in parallel
+     */
+    suspend fun expressResetInPlace(profileId: Int): Result<ProfileIdentityAlias> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(profileId != 0) { "Le profil principal (User 0) est protégé." }
+            val currentState = _state.value
+            val params = generateRandomIdentityParams(profileId)
+            var rotatedCount = 0
+
+            if (ShizukuManager.isAuthorized()) {
+                val isRoot = cachedIsRoot == true
+                val script = StringBuilder()
+
+                // Ensure profile is started & unlocked without blocking if already running
+                script.append("am start-user -w $profileId >/dev/null 2>&1 ; ")
+
+                // 1. Purge external storage + temp + GSF/GMS/Play Store + clipboards in parallel
+                script.append(
+                    "(rm -rf /storage/emulated/$profileId/Android/data /storage/emulated/$profileId/Android/media /data/local/tmp/* /data/local/tmp/.* >/dev/null 2>&1 || true) & " +
+                        "(cmd package clear --user $profileId com.google.android.gsf >/dev/null 2>&1) & " +
+                        "(cmd package clear --user $profileId com.google.android.gms >/dev/null 2>&1) & " +
+                        "(cmd package clear --user $profileId com.android.vending >/dev/null 2>&1) & " +
+                        "(cmd clipboard clear-primary-clip --user 0 >/dev/null 2>&1 ; cmd clipboard clear-primary-clip --user $profileId >/dev/null 2>&1) & "
+                )
+
+                // 2. Rotate all identity settings, display metrics, and disk entropy in parallel
+                appendSettingsAndEntropyGroups(
+                    script = script,
+                    profileId = profileId,
+                    params = params,
+                    currentState = currentState,
+                    isRoot = isRoot,
+                    isFreshProfile = false
+                )
+
+                // 3. In-shell parallel loop over all 3rd-party packages in this profile (NO second Shizuku spawn!)
+                // Uninstall + install-existing regenerates a brand-new per-app SSAID and wipes KeyStore/data.
+                val strictBlock = if (currentState.strictAppOpsSensorClipboardLock) {
+                    "cmd appops set --user $profileId \"\$PKG\" READ_CLIPBOARD ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" WIFI_SCAN ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" BLUETOOTH_SCAN ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" NEARBY_WIFI_DEVICES ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" BODY_SENSORS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" ACTIVITY_RECOGNITION ignore >/dev/null 2>&1 ; "
+                } else {
+                    ""
+                }
+                val drmBlock = if (currentState.maskWidevineDrm) {
+                    "cmd appops set --user $profileId \"\$PKG\" PROJECT_MEDIA ignore >/dev/null 2>&1 ; "
+                } else {
+                    ""
+                }
+
+                script.append(
+                    "RCNT=0 ; " +
+                        "for LINE in \$(cmd package list packages -3 --user $profileId 2>/dev/null); do " +
+                        "PKG=\${LINE#package:} ; " +
+                        "case \"\$PKG\" in \"\"|com.clonespace.app|com.aistudio.clonespace*|moe.shizuku.privileged.api) continue ;; esac ; " +
+                        "RCNT=\$((RCNT + 1)) ; " +
+                        "(" +
+                        "am force-stop --user $profileId \"\$PKG\" >/dev/null 2>&1 ; " +
+                        "am force-stop --user 0 \"\$PKG\" >/dev/null 2>&1 ; " +
+                        "cmd package clear --user $profileId \"\$PKG\" >/dev/null 2>&1 ; " +
+                        "(cmd package uninstall --user $profileId \"\$PKG\" >/dev/null 2>&1 && " +
+                        "cmd package install-existing --user $profileId \"\$PKG\" >/dev/null 2>&1) ; " +
+                        "cmd package enable --user $profileId \"\$PKG\" >/dev/null 2>&1 ; " +
+                        "(cmd deviceidle whitelist +\"\$PKG\" >/dev/null 2>&1 ; " +
+                        "am set-standby-bucket --user $profileId \"\$PKG\" active >/dev/null 2>&1 ; " +
+                        "cmd activity set-inactive --user $profileId \"\$PKG\" false >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" WAKE_LOCK allow >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" HIGH_SAMPLING_RATE_SENSORS allow >/dev/null 2>&1) & " +
+                        "(cmd appops set --user $profileId \"\$PKG\" READ_DEVICE_IDENTIFIERS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" GET_USAGE_STATS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" LOADER_USAGE_STATS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" READ_PHONE_STATE ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" READ_PHONE_NUMBERS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" QUERY_ALL_PACKAGES ignore >/dev/null 2>&1) & " +
+                        "(cmd appops set --user $profileId \"\$PKG\" GET_ACCOUNTS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" ACCESS_ADSERVICES_ATTRIBUTION ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" ACCESS_ADSERVICES_CUSTOM_AUDIENCE ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId \"\$PKG\" ACCESS_ADSERVICES_TOPICS ignore >/dev/null 2>&1 ; " +
+                        strictBlock + drmBlock + "true) & " +
+                        "wait) & " +
+                        "done ; " +
+                        "wait ; echo \"ROTATED_COUNT=\$RCNT\""
+                )
+
+                val out = ShellCommander.execute(script.toString()).getOrThrow()
+                rotatedCount = Regex("""ROTATED_COUNT=(\d+)""").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            }
+
+            val alias = ProfileIdentityAlias(
+                profileId = profileId,
+                mockedAndroidId = params.randomHex16,
+                mockedAdvertisingId = params.randomAdUuid,
+                mockedDeviceName = params.randomModel,
+                customFontScale = params.chosenFontScale,
+                diskEntropyMegabytes = params.randomEntropyMb + params.randomExtEntropyMb,
+                widevineConcealed = currentState.maskWidevineDrm,
+                keystoreIsolated = currentState.isolateKeyStoreAttestation,
+                strictSensorAndClipboardLock = currentState.strictAppOpsSensorClipboardLock,
+                rotatedPackagesCount = rotatedCount
+            )
+            val updatedMap = _state.value.shieldedProfiles.toMutableMap()
+            updatedMap[profileId] = alias
+            _state.value = _state.value.copy(
+                isShieldEnabled = true,
+                shieldedProfiles = updatedMap,
+                statusMessage = "Reset Express appliqué sur UID $profileId ($rotatedCount app(s) régénérée(s), ANDROID_ID ${alias.mockedAndroidId.take(8)}…, Scale ${alias.customFontScale})."
+            )
+            alias
+        }
+    }
+
     suspend fun disableShield(profiles: List<UserProfile>): Result<IdentityShieldState> = withContext(Dispatchers.IO) {
         runCatching {
             val secondaryProfiles = profiles.filter { it.id != 0 }
             if (ShizukuManager.isAuthorized()) {
-                val isRoot = ShellCommander.execute("id -u").getOrNull()?.trim() == "0"
+                val isRoot = resolveIsRootCached()
                 // Remove disk entropy padding file
                 ShellCommander.execute("rm -f /data/local/tmp/.clonespace_entropy_* /sdcard/.clonespace_entropy_* 2>/dev/null || true")
                 for (profile in secondaryProfiles) {
@@ -518,11 +667,28 @@ object DeviceIdentityShieldManager {
 
     private val SCREEN_TIMEOUTS = listOf(60000, 120000, 180000, 300000, 600000)
 
-    private suspend fun applyShieldToSingleProfileInternal(
-        profileId: Int,
-        profileIndex: Int,
-        hardResetClonedApps: Boolean
-    ): ProfileIdentityAlias {
+    private data class RandomIdentityParams(
+        val randomHex16: String,
+        val randomAdUuid: String,
+        val randomModel: String,
+        val chosenFontScale: String,
+        val randomEntropyMb: Int,
+        val randomExtEntropyMb: Int,
+        val entropyBytes: Long,
+        val screenTimeout: Int,
+        val brightness: Int,
+        val brightnessMode: Int,
+        val longPressTimeout: Int,
+        val multiPressTimeout: Int,
+        val ttsRate: Int,
+        val ttsPitch: Int,
+        val timeFormat: String,
+        val autoRotate: String,
+        val animScale1: String,
+        val animScale2: String
+    )
+
+    private fun generateRandomIdentityParams(profileId: Int): RandomIdentityParams {
         val randomHex16 = buildString {
             repeat(16) {
                 append(secureRandom.nextInt(16).toString(16))
@@ -537,138 +703,197 @@ object DeviceIdentityShieldManager {
         val chosenFontScale = String.format(Locale.US, "%.2f", randomScaleFloat)
         val randomEntropyMb = 16 + secureRandom.nextInt(75) // 16 MB .. 90 MB random /data StatFs padding
         val randomExtEntropyMb = 3 + secureRandom.nextInt(14) // 3 MB .. 16 MB random /storage/emulated/<id> StatFs padding
+        val entropyBytes = randomEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
+        return RandomIdentityParams(
+            randomHex16 = randomHex16,
+            randomAdUuid = randomAdUuid,
+            randomModel = randomModel,
+            chosenFontScale = chosenFontScale,
+            randomEntropyMb = randomEntropyMb,
+            randomExtEntropyMb = randomExtEntropyMb,
+            entropyBytes = entropyBytes,
+            screenTimeout = SCREEN_TIMEOUTS[secureRandom.nextInt(SCREEN_TIMEOUTS.size)],
+            brightness = 85 + secureRandom.nextInt(140),
+            brightnessMode = secureRandom.nextInt(2),
+            longPressTimeout = 370 + secureRandom.nextInt(160),
+            multiPressTimeout = 270 + secureRandom.nextInt(90),
+            ttsRate = 94 + secureRandom.nextInt(18),
+            ttsPitch = 94 + secureRandom.nextInt(18),
+            timeFormat = if (secureRandom.nextBoolean()) "24" else "12",
+            autoRotate = if (secureRandom.nextBoolean()) "1" else "0",
+            animScale1 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f),
+            animScale2 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
+        )
+    }
 
+    private fun appendSettingsAndEntropyGroups(
+        script: StringBuilder,
+        profileId: Int,
+        params: RandomIdentityParams,
+        currentState: IdentityShieldState,
+        isRoot: Boolean,
+        isFreshProfile: Boolean
+    ) {
+        // Group A1 & A2: Tracking Identifiers + Device Name (split into 2 parallel subshells for ~2x speed)
+        script.append(
+            "(settings put --user $profileId secure advertising_id ${params.randomAdUuid} ; " +
+                "settings put --user $profileId secure limit_ad_tracking 1 ; " +
+                "settings put --user $profileId secure android_id ${params.randomHex16} ; " +
+                "content insert --uri content://settings/secure --user $profileId --bind name:s:android_id --bind value:s:${params.randomHex16} >/dev/null 2>&1 || true) & "
+        )
+        script.append(
+            "(settings put --user $profileId secure bluetooth_name '${params.randomModel}' ; " +
+                "settings put --user $profileId global device_name '${params.randomModel}' ; " +
+                "settings put --user $profileId global wifi_p2p_device_name '${params.randomModel}') & "
+        )
+
+        // Group B1 & B2: System Settings Hash Randomization (split into 2 parallel subshells)
+        script.append(
+            "(settings put --user $profileId system screen_off_timeout ${params.screenTimeout} ; " +
+                "settings put --user $profileId system screen_brightness ${params.brightness} ; " +
+                "settings put --user $profileId system screen_brightness_mode ${params.brightnessMode} ; " +
+                "settings put --user $profileId system time_12_24 ${params.timeFormat} ; " +
+                "settings put --user $profileId system accelerometer_rotation ${params.autoRotate}) & "
+        )
+        script.append(
+            "(settings put --user $profileId secure long_press_timeout ${params.longPressTimeout} ; " +
+                "settings put --user $profileId secure multi_press_timeout ${params.multiPressTimeout} ; " +
+                "settings put --user $profileId secure tts_default_rate ${params.ttsRate} ; " +
+                "settings put --user $profileId secure tts_default_pitch ${params.ttsPitch}) & "
+        )
+
+        // Group C: Conceal ADB / Dev Mode (+ Phantom killer & WebView only when not already applied on fresh profile)
+        if (currentState.concealAdbAndDevMode) {
+            script.append(
+                "(settings put --user $profileId secure development_settings_enabled 0 ; " +
+                    "settings put --user $profileId secure adb_enabled 0 ; " +
+                    "settings put --user $profileId secure bugreport_in_power_menu 0 ; " +
+                    "settings put --user $profileId secure mock_location 0 ; " +
+                    "settings put --user $profileId secure touch_exploration_enabled 0 ; " +
+                    "settings put --user $profileId secure enabled_accessibility_services '' >/dev/null 2>&1 || true) & "
+            )
+        }
+        if (!isFreshProfile) {
+            script.append(
+                "(device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1 ; " +
+                    "settings put global settings_enable_monitor_phantom_procs false >/dev/null 2>&1 ; " +
+                    "cmd package enable --user $profileId com.google.android.webview >/dev/null 2>&1 ; " +
+                    "cmd package enable --user $profileId com.google.android.trichromelibrary >/dev/null 2>&1 || true) & "
+            )
+        }
+
+        // Group D: DisplayMetrics (font_scale / animation scales) & Disk Space Entropy
+        if (currentState.spoofDisplayAndDiskEntropy) {
+            script.append(
+                "(settings put --user $profileId system font_scale ${params.chosenFontScale} ; " +
+                    "settings put --user $profileId global window_animation_scale ${params.animScale1} ; " +
+                    "settings put --user $profileId global transition_animation_scale ${params.animScale2} ; " +
+                    "settings put --user $profileId global animator_duration_scale ${params.animScale1} ; " +
+                    "(truncate -s ${params.entropyBytes} /data/local/tmp/.clonespace_entropy_$profileId >/dev/null 2>&1 || " +
+                    "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=${params.randomEntropyMb} >/dev/null 2>&1 || true)) & "
+            )
+        }
+
+        // Group E: KeyStore, GSF ID & Google Block Store isolation
+        if (currentState.isolateKeyStoreAttestation && (!isFreshProfile || isRoot)) {
+            val groupE = StringBuilder("(")
+            if (!isFreshProfile) {
+                groupE.append("bmgr --user $profileId enable false >/dev/null 2>&1 ; ")
+            }
+            if (isRoot) {
+                groupE.append(
+                    "if [ -f /data/system/users/$profileId/settings_ssaid.xml ]; then " +
+                        "sed -i -E \"s/value=\\\"[0-9a-fA-F]{16}\\\"/value=\\\"${params.randomHex16}\\\"/g\" /data/system/users/$profileId/settings_ssaid.xml ; " +
+                        "sed -i -E \"s/defaultValue=\\\"[0-9a-fA-F]{16}\\\"/defaultValue=\\\"${params.randomHex16}\\\"/g\" /data/system/users/$profileId/settings_ssaid.xml ; " +
+                        "fi ; "
+                )
+            }
+            groupE.append("true) & ")
+            script.append(groupE)
+        }
+    }
+
+    private suspend fun applyShieldToSingleProfileInternal(
+        profileId: Int,
+        profileIndex: Int,
+        hardResetClonedApps: Boolean,
+        knownThirdPartyPackages: List<String>? = null,
+        isFreshProfile: Boolean = false
+    ): ProfileIdentityAlias {
+        val params = generateRandomIdentityParams(profileId)
         val currentState = _state.value
         val shizukuReady = ShizukuManager.isAuthorized()
         var rotatedCount = 0
 
         if (shizukuReady) {
-            // Spawn 1: Detect root status AND enumerate third-party apps in ONE single shell call
-            val probeOut = ShellCommander.execute(
-                "id -u ; echo '===PKGS===' ; cmd package list packages -3 --user $profileId 2>/dev/null"
-            ).getOrNull().orEmpty()
-            val probeParts = probeOut.split("===PKGS===")
-            val isRoot = probeParts.getOrElse(0) { "" }.trim() == "0"
-            val thirdPartyPackages = probeParts.getOrElse(1) { "" }
-                .lineSequence()
-                .map { it.trim() }
-                .filter { it.startsWith("package:") }
-                .map { it.removePrefix("package:").trim() }
-                .filter {
+            val isRoot: Boolean
+            val thirdPartyPackages: List<String>
+
+            if (knownThirdPartyPackages != null && cachedIsRoot != null) {
+                // Fast path: skip Spawn 1 completely when caller already knows installed 3rd-party packages!
+                isRoot = cachedIsRoot == true
+                thirdPartyPackages = knownThirdPartyPackages.filter {
                     it.isNotEmpty() &&
                         it != "com.clonespace.app" &&
                         !it.startsWith("com.aistudio.clonespace") &&
                         it != "moe.shizuku.privileged.api"
-                }
-                .toList()
+                }.distinct()
+            } else {
+                // Spawn 1: Detect root status AND enumerate third-party apps in ONE single shell call
+                val probeOut = ShellCommander.execute(
+                    "id -u ; echo '===PKGS===' ; cmd package list packages -3 --user $profileId 2>/dev/null"
+                ).getOrNull().orEmpty()
+                val probeParts = probeOut.split("===PKGS===")
+                isRoot = probeParts.getOrElse(0) { "" }.trim() == "0"
+                cachedIsRoot = isRoot
+                thirdPartyPackages = probeParts.getOrElse(1) { "" }
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.startsWith("package:") }
+                    .map { it.removePrefix("package:").trim() }
+                    .filter {
+                        it.isNotEmpty() &&
+                            it != "com.clonespace.app" &&
+                            !it.startsWith("com.aistudio.clonespace") &&
+                            it != "moe.shizuku.privileged.api"
+                    }
+                    .toList()
+            }
 
-            val screenTimeout = SCREEN_TIMEOUTS[secureRandom.nextInt(SCREEN_TIMEOUTS.size)]
-            val brightness = 85 + secureRandom.nextInt(140)
-            val brightnessMode = secureRandom.nextInt(2)
-            val longPressTimeout = 370 + secureRandom.nextInt(160)
-            val multiPressTimeout = 270 + secureRandom.nextInt(90)
-            val ttsRate = 94 + secureRandom.nextInt(18)
-            val ttsPitch = 94 + secureRandom.nextInt(18)
-            val timeFormat = if (secureRandom.nextBoolean()) "24" else "12"
-            val autoRotate = if (secureRandom.nextBoolean()) "1" else "0"
-
-            // Spawn 2: Combine ALL settings, entropy, Phantom killer, KeyStore/GSF, and per-app AppOps
-            // into ONE high-speed parallelized shell script (20+ spawns -> 1 spawn!).
+            // Combine ALL settings, entropy, KeyStore/GSF, and per-app AppOps into ONE parallelized shell script
             val script = StringBuilder()
 
-            // 0. Purge /data/local/tmp BEFORE creating the new entropy file
-            script.append("rm -rf /data/local/tmp/* /data/local/tmp/.* >/dev/null 2>&1 || true ; ")
-
-            // Group A: Clipboard + Tracking Identifiers + Device Name
+            if (!isFreshProfile) {
+                script.append("rm -rf /data/local/tmp/* /data/local/tmp/.* >/dev/null 2>&1 || true ; ")
+            }
             script.append(
                 "(cmd clipboard clear-primary-clip --user 0 >/dev/null 2>&1 ; " +
-                    "cmd clipboard clear-primary-clip --user $profileId >/dev/null 2>&1 ; " +
-                    "settings put --user $profileId secure advertising_id $randomAdUuid ; " +
-                    "settings put --user $profileId secure limit_ad_tracking 1 ; " +
-                    "settings put --user $profileId secure bluetooth_name '$randomModel' ; " +
-                    "settings put --user $profileId global device_name '$randomModel' ; " +
-                    "settings put --user $profileId global wifi_p2p_device_name '$randomModel' ; " +
-                    "settings put --user $profileId secure android_id $randomHex16 ; " +
-                    "content insert --uri content://settings/secure --user $profileId --bind name:s:android_id --bind value:s:$randomHex16 >/dev/null 2>&1 || true) & "
+                    "cmd clipboard clear-primary-clip --user $profileId >/dev/null 2>&1) & "
             )
 
-            // Group B: System Settings Hash Randomization
-            script.append(
-                "(settings put --user $profileId system screen_off_timeout $screenTimeout ; " +
-                    "settings put --user $profileId system screen_brightness $brightness ; " +
-                    "settings put --user $profileId system screen_brightness_mode $brightnessMode ; " +
-                    "settings put --user $profileId secure long_press_timeout $longPressTimeout ; " +
-                    "settings put --user $profileId secure multi_press_timeout $multiPressTimeout ; " +
-                    "settings put --user $profileId secure tts_default_rate $ttsRate ; " +
-                    "settings put --user $profileId secure tts_default_pitch $ttsPitch ; " +
-                    "settings put --user $profileId system time_12_24 $timeFormat ; " +
-                    "settings put --user $profileId system accelerometer_rotation $autoRotate) & "
+            appendSettingsAndEntropyGroups(
+                script = script,
+                profileId = profileId,
+                params = params,
+                currentState = currentState,
+                isRoot = isRoot,
+                isFreshProfile = isFreshProfile
             )
 
-            // Group C: Conceal ADB / Dev Mode + Phantom Process Killer
-            val groupC = StringBuilder("(")
-            if (currentState.concealAdbAndDevMode) {
-                groupC.append(
-                    "settings put --user $profileId secure development_settings_enabled 0 ; " +
-                        "settings put --user $profileId secure adb_enabled 0 ; " +
-                        "settings put --user $profileId secure bugreport_in_power_menu 0 ; " +
-                        "settings put --user $profileId secure mock_location 0 ; " +
-                        "settings put --user $profileId secure touch_exploration_enabled 0 ; " +
-                        "settings put --user $profileId secure enabled_accessibility_services '' >/dev/null 2>&1 ; "
-                )
-            }
-            groupC.append(
-                "device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1 ; " +
-                    "settings put global settings_enable_monitor_phantom_procs false >/dev/null 2>&1 ; " +
-                    "cmd package enable --user $profileId com.google.android.webview >/dev/null 2>&1 ; " +
-                    "cmd package enable --user $profileId com.google.android.trichromelibrary >/dev/null 2>&1 || true) & "
-            )
-            script.append(groupC)
-
-            // Group D: DisplayMetrics (font_scale / animation scales) & Disk Space Entropy
-            if (currentState.spoofDisplayAndDiskEntropy) {
-                val animScale1 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
-                val animScale2 = String.format(Locale.US, "%.2f", 0.82f + secureRandom.nextFloat() * 0.34f)
-                val entropyBytes = randomEntropyMb.toLong() * 1024L * 1024L + secureRandom.nextInt(1048575) + 1
-
+            if (currentState.isolateKeyStoreAttestation && hardResetClonedApps) {
                 script.append(
-                    "(settings put --user $profileId system font_scale $chosenFontScale ; " +
-                        "settings put --user $profileId global window_animation_scale $animScale1 ; " +
-                        "settings put --user $profileId global transition_animation_scale $animScale2 ; " +
-                        "settings put --user $profileId global animator_duration_scale $animScale1 ; " +
-                        "(truncate -s $entropyBytes /data/local/tmp/.clonespace_entropy_$profileId >/dev/null 2>&1 || " +
-                        "dd if=/dev/zero of=/data/local/tmp/.clonespace_entropy_$profileId bs=1048576 count=$randomEntropyMb >/dev/null 2>&1 || true)) & "
+                    "(cmd package clear --user $profileId com.google.android.gsf >/dev/null 2>&1 ; " +
+                        "cmd package clear --user $profileId com.google.android.gms >/dev/null 2>&1) & "
                 )
             }
 
-            // Group E: KeyStore, GSF ID & Google Block Store isolation
-            if (currentState.isolateKeyStoreAttestation) {
-                val groupE = StringBuilder("(bmgr --user $profileId enable false >/dev/null 2>&1 ; ")
-                if (hardResetClonedApps) {
-                    groupE.append(
-                        "cmd package clear --user $profileId com.google.android.gsf >/dev/null 2>&1 ; " +
-                            "cmd package clear --user $profileId com.google.android.gms >/dev/null 2>&1 ; "
-                    )
-                }
-                if (isRoot) {
-                    groupE.append(
-                        "if [ -f /data/system/users/$profileId/settings_ssaid.xml ]; then " +
-                            "sed -i -E \"s/value=\\\"[0-9a-fA-F]{16}\\\"/value=\\\"$randomHex16\\\"/g\" /data/system/users/$profileId/settings_ssaid.xml ; " +
-                            "sed -i -E \"s/defaultValue=\\\"[0-9a-fA-F]{16}\\\"/defaultValue=\\\"$randomHex16\\\"/g\" /data/system/users/$profileId/settings_ssaid.xml ; " +
-                            "fi ; "
-                    )
-                }
-                groupE.append("true) & ")
-                script.append(groupE)
-            }
-
-            // Per-app subshells (each app's anti-kill + non-crashing 'ignore' AppOps run in parallel!)
+            // Per-app parallel subshells (split AppOps into concurrent sub-batches to cut latency ~3x)
             for (pkg in thirdPartyPackages) {
                 rotatedCount++
-                val appSub = StringBuilder("(")
-                appSub.append("am force-stop --user 0 $pkg >/dev/null 2>&1 ; ")
+                val prepPrefix = StringBuilder()
+                prepPrefix.append("am force-stop --user 0 $pkg >/dev/null 2>&1 ; ")
                 if (hardResetClonedApps) {
-                    appSub.append(
+                    prepPrefix.append(
                         "am force-stop --user $profileId $pkg >/dev/null 2>&1 ; " +
                             "cmd package clear --user $profileId $pkg >/dev/null 2>&1 ; " +
                             "(cmd package uninstall --user $profileId $pkg >/dev/null 2>&1 && " +
@@ -676,31 +901,37 @@ object DeviceIdentityShieldManager {
                             "cmd package enable --user $profileId $pkg >/dev/null 2>&1 ; "
                     )
                 }
-                // Anti-kill protections (prevents Android Doze / Standby / Phantom killer from closing Rips by Triumph or Firefox)
+
+                val appSub = StringBuilder("(")
+                appSub.append(prepPrefix)
+                if (!isFreshProfile) {
+                    appSub.append(
+                        "(cmd deviceidle whitelist +$pkg >/dev/null 2>&1 ; " +
+                            "am set-standby-bucket --user $profileId $pkg active >/dev/null 2>&1 ; " +
+                            "cmd activity set-inactive --user $profileId $pkg false >/dev/null 2>&1 ; " +
+                            "cmd appops set --user $profileId $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
+                            "cmd appops set --user $profileId $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
+                            "cmd appops set --user $profileId $pkg WAKE_LOCK allow >/dev/null 2>&1 ; " +
+                            "cmd appops set --user $profileId $pkg HIGH_SAMPLING_RATE_SENSORS allow >/dev/null 2>&1) & "
+                    )
+                }
+                // Non-crashing ('ignore') anti-fingerprinting AppOps split across 2 parallel subshells
                 appSub.append(
-                    "cmd deviceidle whitelist +$pkg >/dev/null 2>&1 ; " +
-                        "am set-standby-bucket --user $profileId $pkg active >/dev/null 2>&1 ; " +
-                        "cmd activity set-inactive --user $profileId $pkg false >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg WAKE_LOCK allow >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg HIGH_SAMPLING_RATE_SENSORS allow >/dev/null 2>&1 ; "
-                )
-                // Non-crashing ('ignore') anti-fingerprinting AppOps
-                appSub.append(
-                    "cmd appops set --user $profileId $pkg READ_DEVICE_IDENTIFIERS ignore >/dev/null 2>&1 ; " +
+                    "(cmd appops set --user $profileId $pkg READ_DEVICE_IDENTIFIERS ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg GET_USAGE_STATS ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg LOADER_USAGE_STATS ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg READ_PHONE_STATE ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg READ_PHONE_NUMBERS ignore >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg QUERY_ALL_PACKAGES ignore >/dev/null 2>&1 ; " +
-                        "cmd appops set --user $profileId $pkg GET_ACCOUNTS ignore >/dev/null 2>&1 ; " +
+                        "cmd appops set --user $profileId $pkg QUERY_ALL_PACKAGES ignore >/dev/null 2>&1) & "
+                )
+                val secondBatch = StringBuilder(
+                    "(cmd appops set --user $profileId $pkg GET_ACCOUNTS ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_ATTRIBUTION ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_CUSTOM_AUDIENCE ignore >/dev/null 2>&1 ; " +
                         "cmd appops set --user $profileId $pkg ACCESS_ADSERVICES_TOPICS ignore >/dev/null 2>&1 ; "
                 )
                 if (currentState.strictAppOpsSensorClipboardLock) {
-                    appSub.append(
+                    secondBatch.append(
                         "cmd appops set --user $profileId $pkg READ_CLIPBOARD ignore >/dev/null 2>&1 ; " +
                             "cmd appops set --user $profileId $pkg WIFI_SCAN ignore >/dev/null 2>&1 ; " +
                             "cmd appops set --user $profileId $pkg BLUETOOTH_SCAN ignore >/dev/null 2>&1 ; " +
@@ -710,9 +941,11 @@ object DeviceIdentityShieldManager {
                     )
                 }
                 if (currentState.maskWidevineDrm) {
-                    appSub.append("cmd appops set --user $profileId $pkg PROJECT_MEDIA ignore >/dev/null 2>&1 ; ")
+                    secondBatch.append("cmd appops set --user $profileId $pkg PROJECT_MEDIA ignore >/dev/null 2>&1 ; ")
                 }
-                appSub.append("true) & ")
+                secondBatch.append("true) & ")
+                appSub.append(secondBatch)
+                appSub.append("wait) & ")
                 script.append(appSub)
             }
 
@@ -722,11 +955,11 @@ object DeviceIdentityShieldManager {
 
         return ProfileIdentityAlias(
             profileId = profileId,
-            mockedAndroidId = randomHex16,
-            mockedAdvertisingId = randomAdUuid,
-            mockedDeviceName = randomModel,
-            customFontScale = chosenFontScale,
-            diskEntropyMegabytes = randomEntropyMb + randomExtEntropyMb,
+            mockedAndroidId = params.randomHex16,
+            mockedAdvertisingId = params.randomAdUuid,
+            mockedDeviceName = params.randomModel,
+            customFontScale = params.chosenFontScale,
+            diskEntropyMegabytes = params.randomEntropyMb + params.randomExtEntropyMb,
             widevineConcealed = currentState.maskWidevineDrm,
             keystoreIsolated = currentState.isolateKeyStoreAttestation,
             strictSensorAndClipboardLock = currentState.strictAppOpsSensorClipboardLock,

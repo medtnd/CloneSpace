@@ -451,7 +451,7 @@ fun DashboardScreen(
                                     Spacer(modifier = Modifier.height(10.dp))
 
                                     Text(
-                                        text = "Boîte Double messagerie existante prête à recevoir des applications clonées depuis l'onglet Cloner (protégée contre le reset).",
+                                        text = "Boîte Double messagerie existante prête à recevoir des apps depuis l'onglet Cloner (localisation, notifications & services Google activés automatiquement, protégée contre le reset).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

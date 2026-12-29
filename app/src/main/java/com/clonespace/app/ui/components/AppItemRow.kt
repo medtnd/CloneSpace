@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,6 +68,7 @@ fun AppItemRow(
     onLaunchApp: (targetUserId: Int, packageName: String) -> Unit,
     onRemoveClone: (targetUserId: Int, packageName: String) -> Unit,
     onPinShortcut: (targetUserId: Int, packageName: String, appLabel: String) -> Unit,
+    onGrantPermissions: (targetUserId: Int, packageName: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -345,6 +347,22 @@ fun AppItemRow(
                                     onClick = {
                                         menuExpanded = false
                                         onLaunchApp(uid, app.packageName)
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Autorisations & Localisation ($profileName)", fontSize = 12.sp) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onGrantPermissions(uid, app.packageName)
                                     }
                                 )
 

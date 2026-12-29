@@ -206,11 +206,14 @@ fun MainScaffold(
                         onSelectAllFiltered = { viewModel.selectAllFilteredApps() },
                         onClearSelection = { viewModel.clearSelection() },
                         onStartBatchCloneDialog = { showBatchCloneDialog = true },
-                        onCloneToProfile = { targetUid, pkg -> viewModel.cloneApp(targetUid, pkg) },
+                        onCloneToProfile = { targetUid, pkg -> viewModel.cloneApp(targetUid, pkg, context) },
                         onLaunchApp = { targetUid, pkg -> viewModel.launchApp(targetUid, pkg, context) },
                         onRemoveClone = { targetUid, pkg -> viewModel.removeClone(targetUid, pkg) },
                         onPinShortcut = { targetUid, pkg, label ->
                             viewModel.pinShortcut(context, targetUid, pkg, label)
+                        },
+                        onGrantPermissions = { targetUid, pkg ->
+                            viewModel.grantAppPermissions(context, targetUid, pkg)
                         },
                         onRefreshApps = { viewModel.refreshApps(context) },
                         onCreateProfileClick = { showCreateProfileDialog = true }
@@ -240,7 +243,7 @@ fun MainScaffold(
             currentCloningPackage = currentBatchPackage,
             onDismiss = { showBatchCloneDialog = false },
             onStartBatchClone = { targetUid ->
-                viewModel.startBatchClone(targetUid) {
+                viewModel.startBatchClone(targetUid, context) {
                     showBatchCloneDialog = false
                 }
             }

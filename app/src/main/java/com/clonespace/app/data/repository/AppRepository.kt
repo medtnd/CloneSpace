@@ -16,13 +16,24 @@ interface AppRepository {
 
     suspend fun cloneApp(
         targetUserId: Int,
-        packageName: String
+        packageName: String,
+        isDualMessenger: Boolean = false,
+        context: Context? = null
     ): Result<Unit>
 
     suspend fun batchCloneApps(
         targetUserId: Int,
         packageNames: List<String>,
+        isDualMessenger: Boolean = false,
+        context: Context? = null,
         onProgress: (current: Int, total: Int, packageName: String) -> Unit
+    ): Result<Int>
+
+    suspend fun grantAppPermissions(
+        targetUserId: Int,
+        packageName: String,
+        isDualMessenger: Boolean = false,
+        context: Context? = null
     ): Result<Int>
 
     suspend fun removeClone(

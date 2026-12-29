@@ -633,12 +633,23 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun cloneApp(targetUserId: Int, packageName: String) {
+    fun cloneApp(targetUserId: Int, packageName: String, context: Context? = null) {
         viewModelScope.launch {
+            val targetProfile = profiles.value.find { it.id == targetUserId }
+            val isDual = targetProfile?.isDualMessenger == true
             val targetLabel = formatTargetProfileLabel(targetUserId)
-            cloneAppUseCase.cloneSingle(targetUserId, packageName)
+            cloneAppUseCase.cloneSingle(
+                targetUserId = targetUserId,
+                packageName = packageName,
+                isDualMessenger = isDual,
+                context = context
+            )
                 .onSuccess {
-                    _snackbarMessage.value = "Application clonée vers $targetLabel : $packageName"
+                    _snackbarMessage.value = if (isDual) {
+                        "Clonée vers $targetLabel avec autorisations (localisation & notifications) activées : $packageName"
+                    } else {
+                        "Application clonée vers $targetLabel : $packageName"
+                    }
                 }
                 .onFailure {
                     _snackbarMessage.value = "Échec du clonage vers $targetLabel : ${it.message}"
@@ -646,9 +657,11 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun startBatchClone(targetUserId: Int, onComplete: () -> Unit) {
+    fun startBatchClone(targetUserId: Int, context: Context? = null, onComplete: () -> Unit) {
         val packagesToClone = _selectedPackages.value.toList()
         if (packagesToClone.isEmpty()) return
+        val targetProfile = profiles.value.find { it.id == targetUserId }
+        val isDual = targetProfile?.isDualMessenger == true
         val targetLabel = formatTargetProfileLabel(targetUserId)
 
         viewModelScope.launch {
@@ -656,12 +669,21 @@ class MainViewModel : ViewModel() {
             _batchTotal.value = packagesToClone.size
             _batchCurrent.value = 0
 
-            cloneAppUseCase.cloneBatch(targetUserId, packagesToClone) { current, total, pkg ->
+            cloneAppUseCase.cloneBatch(
+                targetUserId = targetUserId,
+                packageNames = packagesToClone,
+                isDualMessenger = isDual,
+                context = context
+            ) { current, total, pkg ->
                 _batchCurrent.value = current
                 _batchTotal.value = total
                 _currentBatchPackage.value = pkg
             }.onSuccess { successCount ->
-                _snackbarMessage.value = "$successCount / ${packagesToClone.size} app(s) clonée(s) vers $targetLabel"
+                _snackbarMessage.value = if (isDual) {
+                    "$successCount / ${packagesToClone.size} app(s) clonée(s) vers $targetLabel (autorisations activées)"
+                } else {
+                    "$successCount / ${packagesToClone.size} app(s) clonée(s) vers $targetLabel"
+                }
                 clearSelection()
             }.onFailure {
                 _snackbarMessage.value = "Échec du clonage par lot : ${it.message}"
@@ -669,6 +691,32 @@ class MainViewModel : ViewModel() {
 
             _isBatchCloning.value = false
             onComplete()
+        }
+    }
+
+    fun grantAppPermissions(context: Context, targetUserId: Int, packageName: String) {
+        viewModelScope.launch {
+            val targetProfile = profiles.value.find { it.id == targetUserId }
+            val isDual = targetProfile?.isDualMessenger == true
+            val targetLabel = formatTargetProfileLabel(targetUserId)
+            val appLabel = allApps.value.find { it.packageName == packageName }?.appLabel ?: packageName
+
+            cloneAppUseCase.grantPermissions(
+                targetUserId = targetUserId,
+                packageName = packageName,
+                isDualMessenger = isDual,
+                context = context
+            )
+                .onSuccess { grantedCount ->
+                    _snackbarMessage.value = if (isDual) {
+                        "Autorisations réparées pour $appLabel dans $targetLabel (localisation, notifications & services Google activés • $grantedCount permission(s))."
+                    } else {
+                        "Autorisations accordées pour $appLabel dans $targetLabel ($grantedCount permission(s))."
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = "Erreur autorisations ($targetLabel) : ${err.message}"
+                }
         }
     }
 

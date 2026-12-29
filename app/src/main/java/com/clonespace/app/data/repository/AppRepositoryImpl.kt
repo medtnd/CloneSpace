@@ -3,6 +3,7 @@ package com.clonespace.app.data.repository
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -14,6 +15,7 @@ import com.clonespace.app.CloneLaunchActivity
 import com.clonespace.app.data.model.AppCloneItem
 import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.data.shizuku.ShellCommander
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +23,170 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 class AppRepositoryImpl : AppRepository {
+
+    companion object {
+        private val provisionedDualMessengerUsers = ConcurrentHashMap.newKeySet<Int>()
+
+        // System packages needed inside Samsung Dual Messenger (UID 95) so runtime permission dialogs,
+        // Fused Location Provider (GPS), WebView, and FCM push notifications work for arbitrary cloned apps.
+        internal val DUAL_MESSENGER_SUPPORT_PACKAGES = listOf(
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.google.android.webview",
+            "com.android.webview",
+            "com.google.android.trichromelibrary"
+        )
+
+        // Core permissions tried as fallback if manifest inspection is unavailable
+        private val FALLBACK_CORE_PERMISSIONS = listOf(
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.CAMERA",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_EXTERNAL_STORAGE"
+        )
+
+        // Grantable Android runtime permissions (dangerous / runtime) intersected with each app's manifest
+        internal val GRANTABLE_RUNTIME_PERMISSIONS = listOf(
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.CAMERA",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.NEARBY_WIFI_DEVICES",
+            "android.permission.READ_CONTACTS",
+            "android.permission.WRITE_CONTACTS",
+            "android.permission.READ_PHONE_STATE",
+            "android.permission.ACTIVITY_RECOGNITION"
+        )
+
+        /**
+         * Builds the shell snippet that provisions an existing Dual Messenger container (e.g. Samsung UID 95)
+         * with PermissionController, GMS/GSF (for Fused Location & FCM push), WebView, enabled location_mode,
+         * and GMS location runtime permissions.
+         */
+        internal fun buildDualMessengerProvisioningScript(targetUserId: Int): String {
+            val sb = StringBuilder()
+            for (pkg in DUAL_MESSENGER_SUPPORT_PACKAGES) {
+                sb.append(
+                    "(cmd package install-existing --user $targetUserId $pkg >/dev/null 2>&1 ; " +
+                        "cmd package enable --user $targetUserId $pkg >/dev/null 2>&1) & "
+                )
+            }
+            sb.append(
+                "(settings put --user $targetUserId secure location_mode 3 >/dev/null 2>&1 || true ; " +
+                    "settings put --user $targetUserId secure user_setup_complete 1 >/dev/null 2>&1 || true ; " +
+                    "settings put --user $targetUserId global device_provisioned 1 >/dev/null 2>&1 || true) & "
+            )
+            sb.append("wait ; ")
+            // Ensure Google Play Services itself has location grants in Dual Messenger so Fused Location works
+            sb.append(
+                "(pm grant --user $targetUserId com.google.android.gms android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true ; " +
+                    "pm grant --user $targetUserId com.google.android.gms android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true ; " +
+                    "pm grant --user $targetUserId com.google.android.gms android.permission.ACCESS_BACKGROUND_LOCATION >/dev/null 2>&1 || true ; " +
+                    "cmd appops set --user $targetUserId com.google.android.gms COARSE_LOCATION allow >/dev/null 2>&1 || true ; " +
+                    "cmd appops set --user $targetUserId com.google.android.gms FINE_LOCATION allow >/dev/null 2>&1 || true)"
+            )
+            return sb.toString()
+        }
+
+        /**
+         * Builds a shell script that grants runtime permissions (`pm grant --user`) and enables matching
+         * AppOps (`POST_NOTIFICATION`, `FINE_LOCATION`, `COARSE_LOCATION`, `MONITOR_LOCATION`, etc.)
+         * plus background execution allow-listing for [packageName] in [targetUserId].
+         */
+        internal fun buildPermissionGrantScript(
+            targetUserId: Int,
+            packageName: String,
+            permissionsToGrant: List<String>
+        ): String {
+            val sb = StringBuilder()
+            sb.append("GCNT=0 ; ")
+            for (perm in permissionsToGrant.distinct()) {
+                sb.append("if pm grant --user $targetUserId $packageName $perm >/dev/null 2>&1; then GCNT=\$((GCNT + 1)); fi ; ")
+            }
+
+            // Always allow notifications & background delivery AppOps
+            val appOps = mutableListOf(
+                "POST_NOTIFICATION",
+                "TOAST_WINDOW",
+                "RUN_IN_BACKGROUND",
+                "RUN_ANY_IN_BACKGROUND",
+                "WAKE_LOCK"
+            )
+            val permSet = permissionsToGrant.toSet()
+            if (permSet.contains("android.permission.ACCESS_COARSE_LOCATION") ||
+                permSet.contains("android.permission.ACCESS_FINE_LOCATION") ||
+                permSet.contains("android.permission.ACCESS_BACKGROUND_LOCATION")
+            ) {
+                appOps.addAll(
+                    listOf(
+                        "COARSE_LOCATION",
+                        "FINE_LOCATION",
+                        "MONITOR_LOCATION",
+                        "MONITOR_HIGH_POWER_LOCATION"
+                    )
+                )
+            }
+            if (permSet.contains("android.permission.CAMERA")) appOps.add("CAMERA")
+            if (permSet.contains("android.permission.RECORD_AUDIO")) appOps.add("RECORD_AUDIO")
+            if (permSet.contains("android.permission.READ_EXTERNAL_STORAGE")) appOps.add("READ_EXTERNAL_STORAGE")
+            if (permSet.contains("android.permission.WRITE_EXTERNAL_STORAGE")) appOps.add("WRITE_EXTERNAL_STORAGE")
+            if (permSet.contains("android.permission.READ_MEDIA_IMAGES")) appOps.add("READ_MEDIA_IMAGES")
+            if (permSet.contains("android.permission.READ_MEDIA_VIDEO")) appOps.add("READ_MEDIA_VIDEO")
+            if (permSet.contains("android.permission.READ_MEDIA_AUDIO")) appOps.add("READ_MEDIA_AUDIO")
+
+            sb.append("(")
+            for (op in appOps.distinct()) {
+                sb.append("cmd appops set --user $targetUserId $packageName $op allow >/dev/null 2>&1 ; ")
+            }
+            sb.append("am set-standby-bucket --user $targetUserId $packageName active >/dev/null 2>&1 ; ")
+            sb.append("cmd activity set-inactive --user $targetUserId $packageName false >/dev/null 2>&1 ; ")
+            sb.append("true) ; ")
+            sb.append("echo \"GRANTED_COUNT=\$GCNT\"")
+            return sb.toString()
+        }
+
+        private fun resolveRequestedRuntimePermissions(
+            context: Context?,
+            packageName: String
+        ): List<String> {
+            val resolvedContext = context ?: runCatching {
+                Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication")
+                    .invoke(null) as? Context
+            }.getOrNull()
+
+            val requested = runCatching {
+                @Suppress("DEPRECATION")
+                resolvedContext?.packageManager
+                    ?.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+                    ?.requestedPermissions
+                    ?.toSet()
+            }.getOrNull()
+
+            if (requested.isNullOrEmpty()) {
+                return FALLBACK_CORE_PERMISSIONS
+            }
+            val matched = GRANTABLE_RUNTIME_PERMISSIONS.filter { it in requested }
+            return if (matched.isNotEmpty()) matched else listOf("android.permission.POST_NOTIFICATIONS")
+        }
+    }
 
     private val _appsFlow = MutableStateFlow<List<AppCloneItem>>(emptyList())
     override val appsFlow: Flow<List<AppCloneItem>> = _appsFlow.asStateFlow()
@@ -129,15 +295,27 @@ class AppRepositoryImpl : AppRepository {
 
     override suspend fun cloneApp(
         targetUserId: Int,
-        packageName: String
+        packageName: String,
+        isDualMessenger: Boolean,
+        context: Context?
     ): Result<Unit> {
         val cmd = "(am start-user -w $targetUserId >/dev/null 2>&1 || true) ; " +
             "(cmd package install-existing --user $targetUserId $packageName || pm install-existing --user $targetUserId $packageName) && " +
             "(cmd package enable --user $targetUserId $packageName >/dev/null 2>&1 || true)"
         val result = ShellCommander.execute(cmd)
         return result.mapCatching {
-            // Update local state flow
+            // Update local state flow immediately
             updateAppMembership(packageName, targetUserId, isAdded = true)
+            // Automatically repair Dual Messenger services & grant runtime permissions (Location, Notifications, etc.)
+            if (isDualMessenger) {
+                val perms = resolveRequestedRuntimePermissions(context, packageName)
+                val postScript = StringBuilder()
+                if (provisionedDualMessengerUsers.add(targetUserId)) {
+                    postScript.append(buildDualMessengerProvisioningScript(targetUserId)).append(" ; ")
+                }
+                postScript.append(buildPermissionGrantScript(targetUserId, packageName, perms))
+                ShellCommander.execute(postScript.toString())
+            }
             Unit
         }
     }
@@ -145,13 +323,19 @@ class AppRepositoryImpl : AppRepository {
     override suspend fun batchCloneApps(
         targetUserId: Int,
         packageNames: List<String>,
+        isDualMessenger: Boolean,
+        context: Context?,
         onProgress: (current: Int, total: Int, packageName: String) -> Unit
     ): Result<Int> {
         var successCount = 0
         val total = packageNames.size
 
-        // Ensure target profile (including Double Messagerie) is running once before batch cloning
-        ShellCommander.execute("am start-user -w $targetUserId >/dev/null 2>&1 || true")
+        // Ensure target profile (and Dual Messenger support services if applicable) is ready once before batch cloning
+        val prepCmd = StringBuilder("am start-user -w $targetUserId >/dev/null 2>&1 || true")
+        if (isDualMessenger && provisionedDualMessengerUsers.add(targetUserId)) {
+            prepCmd.append(" ; ").append(buildDualMessengerProvisioningScript(targetUserId))
+        }
+        ShellCommander.execute(prepCmd.toString())
 
         for ((index, pkg) in packageNames.withIndex()) {
             onProgress(index + 1, total, pkg)
@@ -162,9 +346,40 @@ class AppRepositoryImpl : AppRepository {
             if (result.isSuccess) {
                 successCount++
                 updateAppMembership(pkg, targetUserId, isAdded = true)
+                if (isDualMessenger) {
+                    val perms = resolveRequestedRuntimePermissions(context, pkg)
+                    ShellCommander.execute(buildPermissionGrantScript(targetUserId, pkg, perms))
+                }
             }
         }
         return Result.success(successCount)
+    }
+
+    override suspend fun grantAppPermissions(
+        targetUserId: Int,
+        packageName: String,
+        isDualMessenger: Boolean,
+        context: Context?
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (targetUserId == 0) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Sécurité : Le profil principal (UID 0) n'est pas concerné par cette réparation.")
+            )
+        }
+
+        val perms = resolveRequestedRuntimePermissions(context, packageName)
+        val script = StringBuilder("am start-user -w $targetUserId >/dev/null 2>&1 || true ; ")
+        if (isDualMessenger) {
+            provisionedDualMessengerUsers.add(targetUserId)
+            script.append(buildDualMessengerProvisioningScript(targetUserId)).append(" ; ")
+        } else {
+            script.append("settings put --user $targetUserId secure location_mode 3 >/dev/null 2>&1 || true ; ")
+        }
+        script.append(buildPermissionGrantScript(targetUserId, packageName, perms))
+
+        ShellCommander.execute(script.toString()).map { out ->
+            Regex("""GRANTED_COUNT=(\d+)""").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        }
     }
 
     override suspend fun removeClone(

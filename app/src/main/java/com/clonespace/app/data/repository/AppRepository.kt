@@ -36,6 +36,16 @@ interface AppRepository {
         context: Context? = null
     ): Result<Int>
 
+    suspend fun multiCloneApp(
+        context: Context,
+        targetUserId: Int,
+        sourcePackageName: String,
+        sourceAppLabel: String,
+        count: Int,
+        isDualMessenger: Boolean,
+        onProgress: (current: Int, total: Int, status: String) -> Unit
+    ): Result<List<String>>
+
     suspend fun removeClone(
         targetUserId: Int,
         packageName: String

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.AddHome
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.clonespace.app.data.cloner.ApkMultiCloner
 import com.clonespace.app.data.model.AppCloneItem
 import com.clonespace.app.data.model.UserProfile
 import com.clonespace.app.ui.theme.ErrorRed
@@ -69,6 +71,7 @@ fun AppItemRow(
     onRemoveClone: (targetUserId: Int, packageName: String) -> Unit,
     onPinShortcut: (targetUserId: Int, packageName: String, appLabel: String) -> Unit,
     onGrantPermissions: (targetUserId: Int, packageName: String) -> Unit = { _, _ -> },
+    onMultiCloneClick: (AppCloneItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -78,6 +81,8 @@ fun AppItemRow(
     val cloneableProfiles = profiles.filter { it.isCloneTarget }
     val unclonedTargets = cloneableProfiles.filter { !app.isInstalledIn(it.id) }
     val allowedProfileIds = profiles.map { it.id }.toSet()
+    val isRepackagedClone = ApkMultiCloner.isRepackagedClonePackage(app.packageName)
+    val canMultiClone = !isRepackagedClone && app.isInstalledIn(0) && cloneableProfiles.isNotEmpty()
 
     // If currently filtering a specific profile
     val isInstalledInCurrentFilter = currentFilteredProfileId != null &&
@@ -246,6 +251,19 @@ fun AppItemRow(
                             }
                         }
                     }
+                } else if (!isSelectionMode && currentFilteredProfileId == null && unclonedTargets.isEmpty() && canMultiClone) {
+                    FilledTonalButton(
+                        onClick = { onMultiCloneClick(app) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LibraryAdd,
+                            contentDescription = "Multi-Cloner",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("+ Clone", fontSize = 11.sp)
+                    }
                 } else if (currentFilteredProfileId != null && isInstalledInCurrentFilter) {
                     FilledTonalButton(
                         onClick = { onLaunchApp(currentFilteredProfileId, app.packageName) },
@@ -276,7 +294,7 @@ fun AppItemRow(
                         onDismissRequest = { menuExpanded = false }
                     ) {
                         // Clone to options
-                        if (cloneableProfiles.isNotEmpty()) {
+                        if (cloneableProfiles.isNotEmpty() && !isRepackagedClone) {
                             Text(
                                 text = "Cloner vers :",
                                 style = MaterialTheme.typography.labelSmall,
@@ -314,6 +332,31 @@ fun AppItemRow(
                                     onClick = {
                                         menuExpanded = false
                                         onCloneToProfile(profile.id, app.packageName)
+                                    }
+                                )
+                            }
+
+                            if (canMultiClone) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Multi-Cloner (Clone #2, #3…)",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LibraryAdd,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onMultiCloneClick(app)
                                     }
                                 )
                             }

@@ -101,6 +101,19 @@ class MainViewModel : ViewModel() {
     private val _currentBatchPackage = MutableStateFlow<String?>(null)
     val currentBatchPackage: StateFlow<String?> = _currentBatchPackage.asStateFlow()
 
+    // Multi-clone (repackaging same app multiple times into one space) progress
+    private val _isMultiCloning = MutableStateFlow(false)
+    val isMultiCloning: StateFlow<Boolean> = _isMultiCloning.asStateFlow()
+
+    private val _multiCloneCurrent = MutableStateFlow(0)
+    val multiCloneCurrent: StateFlow<Int> = _multiCloneCurrent.asStateFlow()
+
+    private val _multiCloneTotal = MutableStateFlow(0)
+    val multiCloneTotal: StateFlow<Int> = _multiCloneTotal.asStateFlow()
+
+    private val _multiCloneStatus = MutableStateFlow<String?>(null)
+    val multiCloneStatus: StateFlow<String?> = _multiCloneStatus.asStateFlow()
+
     // Filtered apps combining query, system app filter, and profile filter
     val filteredApps: StateFlow<List<AppCloneItem>> = combine(
         allApps,
@@ -717,6 +730,49 @@ class MainViewModel : ViewModel() {
                 .onFailure { err ->
                     _snackbarMessage.value = "Erreur autorisations ($targetLabel) : ${err.message}"
                 }
+        }
+    }
+
+    fun startMultiClone(
+        context: Context,
+        targetUserId: Int,
+        sourcePackageName: String,
+        sourceAppLabel: String,
+        count: Int,
+        onComplete: () -> Unit
+    ) {
+        val targetProfile = profiles.value.find { it.id == targetUserId }
+        val isDual = targetProfile?.isDualMessenger == true
+        val targetLabel = formatTargetProfileLabel(targetUserId)
+
+        viewModelScope.launch {
+            _isMultiCloning.value = true
+            _multiCloneTotal.value = count
+            _multiCloneCurrent.value = 0
+            _multiCloneStatus.value = "Préparation du multi-clonage de $sourceAppLabel..."
+
+            cloneAppUseCase.multiClone(
+                context = context,
+                targetUserId = targetUserId,
+                sourcePackageName = sourcePackageName,
+                sourceAppLabel = sourceAppLabel,
+                count = count,
+                isDualMessenger = isDual
+            ) { current, total, status ->
+                _multiCloneCurrent.value = current
+                _multiCloneTotal.value = total
+                _multiCloneStatus.value = status
+            }.onSuccess { createdPkgs ->
+                _snackbarMessage.value =
+                    "${createdPkgs.size} copie(s) de $sourceAppLabel créée(s) dans $targetLabel (${createdPkgs.joinToString(", ")}) !"
+                getInstalledAppsUseCase(context, profiles.value, _includeSystemApps.value)
+            }.onFailure { err ->
+                _snackbarMessage.value = "Échec Multi-Clone : ${err.message}"
+            }
+
+            _isMultiCloning.value = false
+            _multiCloneStatus.value = null
+            onComplete()
         }
     }
 

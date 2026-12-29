@@ -172,14 +172,10 @@ class AppRepositoryImpl : AppRepository {
                     .invoke(null) as? Context
             }.getOrNull()
 
-            // For repackaged `.csN` clones installed only in UID 95/secondary users, inspect base package on User 0
-            val lookupPkg = com.clonespace.app.data.cloner.ApkMultiCloner
-                .parseCloneBaseAndIndex(packageName)?.first ?: packageName
-
             val requested = runCatching {
                 @Suppress("DEPRECATION")
                 resolvedContext?.packageManager
-                    ?.getPackageInfo(lookupPkg, PackageManager.GET_PERMISSIONS)
+                    ?.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
                     ?.requestedPermissions
                     ?.toSet()
             }.getOrNull()
@@ -212,7 +208,6 @@ class AppRepositoryImpl : AppRepository {
 
             // 2. Fetch packages installed in other user profiles to cross-reference
             val profileAppMap = mutableMapOf<Int, Set<String>>()
-            val extraRepackagedPackages = mutableSetOf<String>()
             for (profile in profiles) {
                 if (profile.id == 0) {
                     profileAppMap[0] = user0PackageNames
@@ -226,14 +221,6 @@ class AppRepositoryImpl : AppRepository {
                             ?.filter { it.isNotEmpty() }
                             ?.toSet() ?: emptySet()
                         profileAppMap[profile.id] = pkgs
-                        // Include repackaged multi-clones (`.cs2`, `.cs3`, ...) installed exclusively in target space
-                        for (pkg in pkgs) {
-                            if (pkg !in user0PackageNames &&
-                                com.clonespace.app.data.cloner.ApkMultiCloner.isRepackagedClonePackage(pkg)
-                            ) {
-                                extraRepackagedPackages.add(pkg)
-                            }
-                        }
                     }
                 }
             }
@@ -247,32 +234,23 @@ class AppRepositoryImpl : AppRepository {
             }
             val packageInfoMap = installedPackagesList.associateBy { it.packageName }
 
-            val allPackageNames = user0PackageNames + extraRepackagedPackages
-            val items = ArrayList<AppCloneItem>(allPackageNames.size)
+            val items = ArrayList<AppCloneItem>(user0PackageNames.size)
 
-            for (pkg in allPackageNames) {
-                val cloneMeta = com.clonespace.app.data.cloner.ApkMultiCloner.parseCloneBaseAndIndex(pkg)
-                val pkgInfo = packageInfoMap[pkg] ?: cloneMeta?.let { packageInfoMap[it.first] }
+            for (pkg in user0PackageNames) {
+                val pkgInfo = packageInfoMap[pkg]
                 val appInfo = pkgInfo?.applicationInfo
 
-                val baseLabel = if (appInfo != null) {
+                val label = if (appInfo != null) {
                     try {
                         pm.getApplicationLabel(appInfo).toString()
                     } catch (e: Exception) {
-                        cloneMeta?.first ?: pkg
+                        pkg
                     }
                 } else {
-                    cloneMeta?.first ?: pkg
-                }
-                val label = if (cloneMeta != null && pkg !in packageInfoMap) {
-                    "$baseLabel #${cloneMeta.second}"
-                } else {
-                    baseLabel
+                    pkg
                 }
 
-                val isSystem = if (cloneMeta != null) {
-                    false
-                } else if (appInfo != null) {
+                val isSystem = if (appInfo != null) {
                     (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 } else {
                     false
@@ -402,29 +380,6 @@ class AppRepositoryImpl : AppRepository {
         ShellCommander.execute(script.toString()).map { out ->
             Regex("""GRANTED_COUNT=(\d+)""").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         }
-    }
-
-    override suspend fun multiCloneApp(
-        context: Context,
-        targetUserId: Int,
-        sourcePackageName: String,
-        sourceAppLabel: String,
-        count: Int,
-        isDualMessenger: Boolean,
-        onProgress: (current: Int, total: Int, status: String) -> Unit
-    ): Result<List<String>> {
-        if (isDualMessenger) {
-            provisionedDualMessengerUsers.add(targetUserId)
-        }
-        return com.clonespace.app.data.cloner.ApkMultiCloner.createMultipleClones(
-            context = context,
-            targetUserId = targetUserId,
-            sourcePackageName = sourcePackageName,
-            sourceAppLabel = sourceAppLabel,
-            count = count,
-            isDualMessenger = isDualMessenger,
-            onProgress = onProgress
-        )
     }
 
     override suspend fun removeClone(

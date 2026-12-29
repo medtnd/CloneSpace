@@ -34,11 +34,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.clonespace.app.data.model.AppCloneItem
 import com.clonespace.app.data.service.CrossProfileResetBridge
 import com.clonespace.app.ui.components.BatchCloneDialog
 import com.clonespace.app.ui.components.CreateProfileDialog
-import com.clonespace.app.ui.components.MultiCloneDialog
 import com.clonespace.app.ui.viewmodel.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -53,7 +51,6 @@ fun MainScaffold(
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateProfileDialog by remember { mutableStateOf(false) }
     var showBatchCloneDialog by remember { mutableStateOf(false) }
-    var multiCloneTargetApp by remember { mutableStateOf<AppCloneItem?>(null) }
 
     val shizukuState by viewModel.shizukuState.collectAsState()
     val profiles by viewModel.profiles.collectAsState()
@@ -67,10 +64,6 @@ fun MainScaffold(
     val batchCurrent by viewModel.batchCurrent.collectAsState()
     val batchTotal by viewModel.batchTotal.collectAsState()
     val currentBatchPackage by viewModel.currentBatchPackage.collectAsState()
-    val isMultiCloning by viewModel.isMultiCloning.collectAsState()
-    val multiCloneCurrent by viewModel.multiCloneCurrent.collectAsState()
-    val multiCloneTotal by viewModel.multiCloneTotal.collectAsState()
-    val multiCloneStatus by viewModel.multiCloneStatus.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
 
@@ -222,9 +215,6 @@ fun MainScaffold(
                         onGrantPermissions = { targetUid, pkg ->
                             viewModel.grantAppPermissions(context, targetUid, pkg)
                         },
-                        onMultiCloneClick = { app ->
-                            multiCloneTargetApp = app
-                        },
                         onRefreshApps = { viewModel.refreshApps(context) },
                         onCreateProfileClick = { showCreateProfileDialog = true }
                     )
@@ -255,30 +245,6 @@ fun MainScaffold(
             onStartBatchClone = { targetUid ->
                 viewModel.startBatchClone(targetUid, context) {
                     showBatchCloneDialog = false
-                }
-            }
-        )
-    }
-
-    val pendingMultiClone = multiCloneTargetApp
-    if (pendingMultiClone != null) {
-        MultiCloneDialog(
-            app = pendingMultiClone,
-            profiles = cloneTargetProfiles,
-            isProcessing = isMultiCloning,
-            progressCurrent = multiCloneCurrent,
-            progressTotal = multiCloneTotal,
-            statusText = multiCloneStatus,
-            onDismiss = { multiCloneTargetApp = null },
-            onStartMultiClone = { targetUid, count ->
-                viewModel.startMultiClone(
-                    context = context,
-                    targetUserId = targetUid,
-                    sourcePackageName = pendingMultiClone.packageName,
-                    sourceAppLabel = pendingMultiClone.appLabel,
-                    count = count
-                ) {
-                    multiCloneTargetApp = null
                 }
             }
         )

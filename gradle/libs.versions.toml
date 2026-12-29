@@ -44,7 +44,6 @@ shizuku = "13.1.5"
 
 
 [libraries]
-apksig = { group = "com.android.tools.build", name = "apksig", version.ref = "agp" }
 shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
 shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

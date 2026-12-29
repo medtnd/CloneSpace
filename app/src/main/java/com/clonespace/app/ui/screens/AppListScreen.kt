@@ -72,7 +72,6 @@ fun AppListScreen(
     onRemoveClone: (targetUserId: Int, packageName: String) -> Unit,
     onPinShortcut: (targetUserId: Int, packageName: String, appLabel: String) -> Unit,
     onGrantPermissions: (targetUserId: Int, packageName: String) -> Unit = { _, _ -> },
-    onMultiCloneClick: (AppCloneItem) -> Unit = {},
     onRefreshApps: () -> Unit,
     onCreateProfileClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -278,8 +277,7 @@ fun AppListScreen(
                         onLaunchApp = onLaunchApp,
                         onRemoveClone = onRemoveClone,
                         onPinShortcut = onPinShortcut,
-                        onGrantPermissions = onGrantPermissions,
-                        onMultiCloneClick = onMultiCloneClick
+                        onGrantPermissions = onGrantPermissions
                     )
                 }
             }

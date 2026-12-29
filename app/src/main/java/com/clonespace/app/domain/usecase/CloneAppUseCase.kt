@@ -33,26 +33,6 @@ class CloneAppUseCase(private val repository: AppRepository) {
         return repository.grantAppPermissions(targetUserId, packageName, isDualMessenger, context)
     }
 
-    suspend fun multiClone(
-        context: Context,
-        targetUserId: Int,
-        sourcePackageName: String,
-        sourceAppLabel: String,
-        count: Int,
-        isDualMessenger: Boolean,
-        onProgress: (current: Int, total: Int, status: String) -> Unit
-    ): Result<List<String>> {
-        return repository.multiCloneApp(
-            context = context,
-            targetUserId = targetUserId,
-            sourcePackageName = sourcePackageName,
-            sourceAppLabel = sourceAppLabel,
-            count = count,
-            isDualMessenger = isDualMessenger,
-            onProgress = onProgress
-        )
-    }
-
     suspend fun removeClone(targetUserId: Int, packageName: String): Result<Unit> {
         return repository.removeClone(targetUserId, packageName)
     }
